@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>port_perception_pkg</name><version>0.0.0</version>
+  <description>Cablebot port_perception_pkg architecture scaffold.</description>
+  <maintainer email="cablebot@example.com">Cablebot team</maintainer>
+  <license>MIT</license>
+  <buildtool_depend>ament_python</buildtool_depend>
+  <depend>rclpy</depend>
+  <depend>sensor_msgs</depend>
+  <depend>cablebot_interfaces</depend>
+  <depend>cv_bridge</depend>
+  <depend>python3-opencv</depend>
+  <depend>python3-numpy</depend>
+  <depend>std_msgs</depend>
+  <export><build_type>ament_python</build_type></export>
+</package>

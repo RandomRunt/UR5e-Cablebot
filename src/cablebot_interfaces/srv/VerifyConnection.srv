@@ -1,0 +1,5 @@
+string port_id
+string connector_id
+---
+bool verified
+string reason

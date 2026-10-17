@@ -1,0 +1,10 @@
+# One mission may sequence several cable/port pairs; empty port means automatic matching.
+string[] cable_ids
+string[] port_ids
+---
+bool success
+string reason
+---
+string stage
+string cable_id
+uint32 completed_count
