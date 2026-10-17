@@ -1,0 +1,8 @@
+string cable_id
+string port_id
+---
+bool success
+string reason
+---
+string stage
+uint32 retry_count

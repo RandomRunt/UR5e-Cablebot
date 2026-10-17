@@ -1,0 +1,7 @@
+geometry_msgs/PoseStamped target
+bool cartesian
+bool execute
+---
+bool success
+string reason
+float64 fraction

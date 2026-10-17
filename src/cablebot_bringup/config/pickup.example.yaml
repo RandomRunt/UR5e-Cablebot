@@ -1,0 +1,10 @@
+# Example only: measure TCP, housing dimensions and offset before real execution.
+motion_controller:
+  ros__parameters:
+    planning_group: ur_manipulator
+    velocity_scale: 0.05
+    acceleration_scale: 0.05
+    payload_geometry_configured: false
+    payload_dimensions: [0.06, 0.025, 0.025]
+    payload_offset: [0.0, 0.0, 0.03]
+    touch_links: [gripper_tcp]
