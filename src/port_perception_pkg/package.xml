@@ -9,6 +9,7 @@
   <depend>sensor_msgs</depend>
   <depend>cablebot_interfaces</depend>
   <depend>cv_bridge</depend>
+  <exec_depend>cable_perception_pkg</exec_depend>
   <depend>python3-opencv</depend>
   <depend>python3-numpy</depend>
   <depend>std_msgs</depend>

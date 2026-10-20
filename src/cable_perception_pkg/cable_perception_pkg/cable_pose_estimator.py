@@ -8,7 +8,8 @@ from rclpy.qos import qos_profile_sensor_data
 from cv_bridge import CvBridge
 from sensor_msgs.msg import Image, CameraInfo
 from cablebot_interfaces.msg import ConnectorDetection, PortDetection
-from .connector_detector import detect_connector
+from .connector_detector import detect_connector, detect_black_object
+from .black_detection import draw_roi
 
 class CablePoseEstimator(Node):
     def __init__(self):
@@ -16,8 +17,12 @@ class CablePoseEstimator(Node):
         defaults = dict(rgb_topic='/camera/camera/color/image_raw',
                         depth_topic='/camera/camera/aligned_depth_to_color/image_raw',
                         camera_info_topic='/camera/camera/color/camera_info',
-                        enable_port_detection=False, min_depth=0.2, max_depth=1.5)
+                        enable_port_detection=False, min_depth=0.2, max_depth=1.5,
+                        detection_mode='markers', black_max_value=65, min_area=100.0,
+                        cable_roi=[0.0, 0.0, 0.0, 0.0])
         for key, value in defaults.items(): self.declare_parameter(key, value)
+        if self.get_parameter('detection_mode').value not in ('markers', 'black'):
+            raise ValueError('detection_mode must be markers or black')
         self.bridge = CvBridge()
         self.info = None
         self.create_subscription(CameraInfo, self.get_parameter('camera_info_topic').value,
@@ -50,13 +55,21 @@ class CablePoseEstimator(Node):
         if self.info.header.frame_id != rgb.header.frame_id or depth.header.frame_id != rgb.header.frame_id:
             return
         k = self.info.k
-        found = detect_connector(image, values, (k[0],k[4],k[2],k[5]))
+        mode = self.get_parameter('detection_mode').value
+        if mode == 'black':
+            roi = self.get_parameter('cable_roi').value
+            found = detect_black_object(image, values, (k[0],k[4],k[2],k[5]), roi,
+                                        self.get_parameter('black_max_value').value,
+                                        self.get_parameter('min_area').value)
+            draw_roi(image, roi, 'black object region (type unknown)')
+        else:
+            found = detect_connector(image, values, (k[0],k[4],k[2],k[5]))
         if found and self.get_parameter('min_depth').value <= found['xyz'][2] <= self.get_parameter('max_depth').value:
             out = ConnectorDetection()
             out.header = rgb.header
             out.connector_id = 'cable_1'
             out.connector_type = found['kind']
-            out.confidence = 1.0
+            out.confidence = 0.5 if mode == 'black' else 1.0
             out.orientation_resolved = False  # Fixed pickup policy, not estimated mating roll.
             for pose in (out.connector_pose, out.grasp_pose):
                 pose.position.x, pose.position.y, pose.position.z = found['xyz']

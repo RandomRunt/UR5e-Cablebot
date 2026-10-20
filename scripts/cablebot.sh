@@ -5,6 +5,9 @@ cd "$CABLEBOT_ROOT"
 command_name="${1:-help}"
 if [[ $# -gt 0 ]]; then shift; fi
 case "$command_name" in
+  capture) exec ros2 launch cablebot_bringup capture.launch.py "$@" ;;
+  record) exec "$CABLEBOT_ROOT/scripts/record_session.sh" "$@" ;;
+  pickup) exec ros2 launch cablebot_bringup pickup.launch.py "$@" ;;
   mock) exec ros2 launch cablebot_bringup mock_mission.launch.py "$@" ;;
   mission) exec ros2 launch cablebot_bringup mission.launch.py mock:=false "$@" ;;
   next|reset|stop) exec ros2 service call "/mission/$command_name" std_srvs/srv/Trigger '{}' ;;
@@ -33,6 +36,9 @@ case "$command_name" in
   motion-stop) exec ros2 service call /motion/stop std_srvs/srv/Trigger '{}' ;;
   *) cat <<'HELP'
 Usage: scripts/cablebot.sh COMMAND [args]
+  capture [launch arguments]                    # camera session, execution disabled
+  record [OUTPUT_DIRECTORY] [rosbag options]     # Ctrl-C finalises the bag
+  pickup [launch arguments]                     # UR5e (fake default) + cameras + mission
   mock | mission | next | run | reset | stop | status
   webcam | workspace | realsense | depth           # ROS arguments forwarded
   gripper-mock | gripper-serial | grip WIDTH [EFFORT]

@@ -26,13 +26,189 @@ PYTHONNOUSERSITE=1 colcon build --symlink-install
 source scripts/env.sh
 ```
 
-The scripts source Humble and this workspace automatically. `PYTHONNOUSERSITE=1` avoids the local NumPy/setuptools conflicts found on the development machine. Required ROS dependencies are declared in package manifests; use the team's normal dependency installation workflow, for example:
+Only **Ubuntu 22.04 LTS with ROS 2 Humble** is supported. The shell entrypoints reject other operating systems or sourced ROS distributions. The scripts source Humble and this workspace automatically. `PYTHONNOUSERSITE=1` avoids the local NumPy/setuptools conflicts found on the development machine. Required ROS dependencies are declared in package manifests; use the team's normal dependency installation workflow, for example:
 
 ```bash
 rosdep install --from-paths src --ignore-src -r -y
 ```
 
 Camera tests use `cv_bridge`, OpenCV and `message_filters`. The D435 hardware additionally needs the upstream `realsense2_camera` package. Firmware uses ArduinoJson 7. No model weights are needed for the marker baseline.
+
+### Integrated mission, RViz and two real cameras
+
+Install the Humble `v4l2_camera`, UR driver/MoveIt configuration and
+`realsense2_camera` dependencies, then build the workspace. The D435 ROS driver
+uses librealsense; do not run a second acquisition process on either camera.
+
+```bash
+source scripts/env.sh
+ros2 launch cablebot_bringup pickup.launch.py webcam_device:=/dev/video0
+# Equivalent shortcuts (additional launch arguments are forwarded):
+# scripts/cablebot.sh pickup
+# WEBCAM_DEV=/dev/video2 scripts/setupSimWithCameras.sh
+```
+
+### Connect the physical UR5e (initially plan-only)
+
+Stop existing fake/real driver and MoveIt instances first. Connect the PC and robot
+on the configured network. Install/configure the External Control URCap with the
+PC's reachable IP and create its External Control program on the pendant, following
+the [UR driver setup](https://docs.universal-robots.com/Universal_Robots_ROS2_Documentation/doc/ur_robot_driver/ur_robot_driver/doc/installation/robot_setup.html).
+
+Extract the factory calibration if you do not already have it (replace the IP):
+
+```bash
+mkdir -p config/local
+ros2 launch ur_calibration calibration_correction.launch.py \
+  robot_ip:=192.168.0.10 target_filename:="$PWD/config/local/ur5e_calibration.yaml"
+```
+
+The course `~/4231SuppliedCode-main/4231_scripts/setupRealur5e.sh` omits
+`kinematics_params_file` and therefore uses the installed driver's nominal UR5e
+kinematics. The local `config/local/ur5e_calibration.yaml` currently copies those
+nominal values and is explicitly labelled as not extracted factory calibration.
+This permits the same nominal model for initial state display; the filename and
+upstream hash do not establish a match to this arm. Replace it with extracted
+calibration before accurate TCP positioning or pickup; do not treat a driver
+calibration mismatch warning as resolved by this copy.
+
+Start the integrated stack with explicit real hardware selection:
+
+```bash
+scripts/cablebot.sh pickup robot_mode:=real robot_ip:=192.168.0.10 \
+  robot_calibration:="$PWD/config/local/ur5e_calibration.yaml"
+```
+
+The example IP is not a deployment value. `robot_mode: real`, `robot_ip`, and
+`robot_calibration` can also be set in the central YAML; relative calibration
+paths resolve beside that YAML. Real mode refuses missing IP/calibration.
+The driver and MoveIt/RViz use the same extracted kinematics. It selects
+`scaled_joint_trajectory_controller`, but leaves that controller inactive and
+MoveIt trajectory execution disabled with the default `execute:=false`.
+No goal is submitted. Confirm `/joint_states` and RViz reflect the physical arm:
+
+```bash
+ros2 topic hz /joint_states
+ros2 control list_controllers
+```
+
+The supplied model is still an empty arm using `tool0`. Before pickup, supply the
+measured tool, scene, camera registration and payload configuration described in
+section 6. Explicit `execute:=true scene_ready:=true` activates the real trajectory
+controller and permits MoveIt execution (including RViz); it is not needed just
+to display the physical robot. Normal External Control program operation is
+required for commanded motion; headless control is disabled. Hardware connection
+and execution have not been validated by the launch-construction tests.
+`capture` respects `robot_mode` from the configuration or CLI, while forcing execution off.
+
+### Central configuration
+
+Edit `src/cablebot_bringup/config/bringup.yaml` for the default settings, or keep
+machine-specific settings in a local copy:
+
+```bash
+mkdir -p config/local
+cp src/cablebot_bringup/config/bringup.yaml config/local/bringup.yaml
+# Edit config/local/bringup.yaml, then:
+scripts/cablebot.sh pickup bringup_config:="$PWD/config/local/bringup.yaml"
+```
+
+This one YAML holds device paths/serial numbers, camera resolution, launch
+switches, execution/calibration assertions, and per-node perception, mission,
+motion and gripper parameters. Settings under `bringup.ros__parameters` become
+launch defaults. Other node sections are loaded as ROS parameters. The gripper
+mode defaults to `disabled`; `mock` remains an explicit synthetic choice.
+All calibration and scene checks still apply.
+
+Command-line arguments override the central settings, for example
+`webcam_device:=/dev/video4`. Relative `webcam_calibration` and `pickup_config`
+paths in the YAML resolve from the YAML's directory; command-line paths should
+be absolute. An empty `pickup_config` uses the node sections in this same YAML;
+a nonempty value selects a separate node-parameter file instead. Changes take
+effect on the next launch. Child launches run independently keep their own
+defaults; use the parent for the central configuration.
+
+Use `/dev/v4l/by-id/...` for stable webcam selection and `/dev/serial/by-id/...`
+for the Teensy where available. Quote the D435 serial string, e.g.
+`d435_serial: '_123456789'`. The D435 is selected by serial, not a tty path.
+The simulation shell shortcut uses the central webcam setting unless
+`WEBCAM_DEV` is explicitly set.
+
+The parent includes these independently runnable child launch files in
+`cablebot_bringup`:
+
+| Child launch | Starts |
+| --- | --- |
+| `robot_sim.launch.py` | UR5e fake driver, MoveIt, Cablebot motion endpoint and RViz |
+| `webcam.launch.py` | `v4l2_camera_node` in `/webcam`, publishing `/webcam/image_raw` |
+| `d435.launch.py` | Upstream `realsense2_camera/rs_launch.py`, RGB and depth aligned to colour |
+| `perception.launch.py` | Webcam waypoint detector and RGB-D connector detector |
+| `gripper.launch.py` | Gripper endpoint, disabled by default |
+| `mission.launch.py mock:=false` | Mission controller without synthetic observations/motion |
+
+RViz opens by default (`launch_rviz:=true`); use `launch_rviz:=false` to disable it.
+The UR driver’s separate RViz is disabled within a scoped launch group.
+RViz opens the installed `cablebot_sim.rviz` automatically, showing the MoveIt
+robot, `/webcam/image_raw` and `/camera/camera/color/image_raw`. Both perception
+nodes consume the same camera feeds displayed in RViz. The webcam detector uses
+sensor-data QoS, accepting best-effort and reliable camera publishers. The mission consumes their
+`/workspace_waypoints` and `/cable_pose` outputs and sends moves through the
+Cablebot endpoint to MoveIt. It does not consume images from RViz itself.
+RealSense uses `camera_namespace:=camera camera_name:=camera` to fix the topic
+prefix, with `align_depth.enable:=true` and `enable_sync:=true`.
+See the [RealSense wrapper documentation](https://github.com/realsenseai/realsense-ros)
+for those upstream camera options.
+
+The fake driver and MoveIt both select `joint_trajectory_controller`; all nodes
+use wall time. MoveIt, RViz and the motion endpoint share expanded URDF/SRDF and
+kinematics. The upstream empty-arm model uses `tool0`; it has no measured gripper
+TCP or camera mount. The integrated robot launch defaults to fake hardware. See the real-robot connection below.
+For a custom gripper model, use section 6 and set
+`launch_robot:=false` to run cameras and mission alongside your deployment stack.
+
+No task is submitted automatically. Execution remains disabled, scene readiness
+and pickup orientation remain unasserted, and the gripper is disabled. A mission
+move requests execution and will fail at the motion gate with these defaults.
+For an empty-arm **plan-only** check:
+
+```bash
+scripts/cablebot.sh plan 0.40 0.10 0.35
+```
+
+For measured perception configuration:
+
+```bash
+scripts/cablebot.sh pickup \
+  webcam_device:=/dev/video2 webcam_width:=640 webcam_height:=480 \
+  webcam_calibration:="$PWD/config/local/webcam_table.json" \
+  pickup_config:="$PWD/config/local/pickup.yaml"
+```
+
+`pickup_config` is an optional ROS parameter YAML for `motion_controller`,
+`mission_controller`, `port_locator`, `cable_pose_estimator` and
+`gripper_controller`. Start with the
+example in section 6; add per-node sections for waypoint height, fixture offset,
+tool orientation and other measured settings. Explicit launch arguments override
+the YAML for execution/scene gates, TCP link, webcam calibration and mission
+orientation assertion/TCP Z offset. Select `gripper_mode:=mock` explicitly for a
+synthetic gripper or `gripper_mode:=serial gripper_serial:=/dev/ttyACM0` for the
+implemented Teensy host interface. Firmware limitations still apply.
+
+After checking paths and the scene, `execute:=true scene_ready:=true` permits
+fake-arm execution. This does not supply camera extrinsics, calibrated pickup
+orientation or payload geometry. Full eight-stage pickup still requires the
+calibrations and held-object configuration described below, plus a suitable
+robot/gripper model. No identity camera transform or synthetic observation is
+created. Without table calibration only webcam pixels are available; without
+measured D435-to-base TF the mission's depth stage fails.
+
+Use `scripts/cablebot.sh status` and `next` in another sourced terminal for manual
+stepping. A failure requires reset. Disable groups with `launch_robot:=false`,
+`launch_webcam:=false`, `launch_d435:=false`, `launch_perception:=false`,
+`launch_gripper:=false` or `launch_mission:=false`; `launch_rviz:=false` supports
+headless robot tests. `d435_serial:=_SERIAL_NUMBER` selects a specific D435 using
+the upstream serial-number string convention. Stop duplicate servers before
+switching between mock and integrated launches. Ctrl-C stops the parent launch.
 
 ## 2. First test: no hardware
 
@@ -341,8 +517,162 @@ Replace the workspace command with its calibrated invocation when testing real w
 ```bash
 source scripts/env.sh
 /usr/bin/python3 tests/test_pickup_units.py
+/usr/bin/python3 tests/test_bringup_config.py  # Humble configuration only; no nodes
 /usr/bin/python3 tests/test_mock_mission.py
 /usr/bin/python3 tests/test_gripper_serial.py
 ```
 
 Unit tests cover stage progression, marker localisation, table projection, RGB-D classification/deprojection, invalid depth and ambiguity. The ROS integration test starts mock nodes only in ROS domain 87, checks all eight manual stages, a full action run, independent gripper control, injected motion failure, cancellation and missing observations. It shuts down its processes afterwards. The serial test uses a pseudo-terminal in ROS domain 88 to verify matching request IDs, open/close feedback and timeout/STOP behaviour without a Teensy. These tests do not validate physical calibration, actual MoveIt paths or Teensy firmware.
+
+## Black cable / black fixture observation
+
+For black objects on a light table, select `detection_mode: black` in the
+`port_locator` and `cable_pose_estimator` node sections of your local bringup YAML.
+This is dark foreground segmentation, not learned connector/port recognition.
+Keep cable and fixture in separate, fixed image regions. Each ROI is normalized
+`[left, top, width, height]` in that camera's image; configure the webcam and D435
+independently. Zero-sized ROIs intentionally disable detection. Example layout
+only (cable on left and fixture on right of webcam, D435 framing cable alone):
+
+```yaml
+port_locator:
+  ros__parameters:
+    detection_mode: black
+    black_max_value: 65
+    min_area: 100.0
+    cable_roi: [0.0, 0.0, 0.48, 1.0]
+    fixture_roi: [0.52, 0.0, 0.48, 1.0]
+cable_pose_estimator:
+  ros__parameters:
+    detection_mode: black
+    black_max_value: 65
+    min_area: 100.0
+    cable_roi: [0.0, 0.0, 1.0, 1.0]
+```
+
+Merge these settings into the existing node sections; retain other parameters.
+Restart bringup after editing. View `/webcam/debug_image` and `/depth/debug_image`
+to inspect region boxes/contours. The HSV value threshold `black_max_value` ranges
+from 0 to 255; increase it if black surfaces appear grey, decrease it if shadows
+are selected. Multiple qualifying components, clipped objects and overlapping
+webcam regions are rejected instead of selecting the largest dark patch. ROI
+labels define cable/fixture identity; swapping objects swaps their interpretation.
+Reflections, shadows, touching objects and black table backgrounds can defeat
+this simple method. Webcam projection still needs measured table calibration.
+
+D435 black mode publishes `connector_type: unknown`, with unresolved orientation
+and a heuristic confidence of 0.5, only when a single component has valid depth at
+its centroid. The point is an observed dark-component centre, not a validated
+connector grasp pose. The mission rejects unknown connector types; do not use
+these observations for autonomous pickup. Actual USB-A/RJ45 identification and
+safe connector grasp selection require further perception work. Set
+`detection_mode: markers` to retain the existing coloured-label baseline.
+
+## 10. Camera/perception data collection with rosbag
+
+Today's capture target is both real camera feeds, aligned depth and intrinsics,
+webcam marker pixels/debug images, connector XYZ/classification, workspace
+waypoints (when calibrated), mission status and TF. No full pickup is required.
+Build first after adding the capture launch file. Connect the webcam and D435;
+stop other camera acquisition processes. In the last hardware check only the
+built-in webcam was detected; the D435 still needs to be connected and tested.
+
+Terminal 1 (repository root):
+
+```bash
+source scripts/env.sh
+scripts/cablebot.sh capture
+# Optional local central configuration:
+# scripts/cablebot.sh capture bringup_config:="$PWD/config/local/bringup.yaml"
+```
+
+This uses the existing camera/perception/mission stack and configured UR5e/RViz.
+The capture entrypoint forces execution and scene readiness false and disables
+the gripper node, even if the central YAML enables them. It submits no mission goal.
+Fake mode remains the default. For physical robot state, use the local config
+with `robot_mode: real`, `robot_ip` and an extracted `robot_calibration` file as
+shown above. Real capture leaves the trajectory controller inactive and disables
+MoveIt execution, including RViz execution. Stop duplicate robot/motion servers
+in this DDS domain. Robot TF is synthetic in fake mode and comes from the UR
+driver's joint states in real mode; verify state reception before recording.
+D435 internal TF and image/depth measurements come from the physical camera.
+
+Terminal 2: confirm actual data before collecting a longer run:
+
+```bash
+source scripts/env.sh
+ros2 topic hz /webcam/image_raw
+# Ctrl-C, then:
+ros2 topic hz /camera/camera/color/image_raw
+# Ctrl-C, then:
+ros2 topic hz /camera/camera/aligned_depth_to_color/image_raw
+# Ctrl-C, then:
+ros2 topic echo /cable_pose --once
+```
+
+Use a blue/yellow label on the connector and a red fixture marker as described
+above. `/webcam/detections` contains image pixel coordinates. `/cable_pose`
+contains marker XYZ in the D435 colour optical frame (metres), classification and
+`orientation_resolved=false`; it is not a calibrated base-frame grasp pose.
+No marker/valid depth means no detection message. `/workspace_waypoints` is absent
+without table calibration. You can still record all raw camera data and pixels.
+RViz's two Image displays show the camera feeds; for annotated outputs change an
+Image display to `/webcam/debug_image` or `/depth/debug_image`.
+
+Terminal 3 (or reuse terminal 2):
+
+```bash
+scripts/cablebot.sh record
+# Or choose a new output directory (must not already exist):
+# scripts/cablebot.sh record "$PWD/recordings/labelled_connector_trial_01"
+```
+
+Before creating a bag, the recorder waits up to 15 seconds for nonempty images
+on `/webcam/image_raw`, `/camera/camera/color/image_raw` and
+`/camera/camera/aligned_depth_to_color/image_raw`. It cancels if any stream is
+missing; keep camera bringup running in a separate terminal with the same
+`ROS_DOMAIN_ID`. Recording does not start acquisition. Camera subscriptions use
+best-effort, volatile QoS to accept sensor-data publishers.
+
+The recorder selects camera RGB/depth/camera-info, both debug images, webcam
+pixels, workspace waypoints, cable pose, mission status, TF and ROS logs. Missing
+topics remain missing: recorder startup alone is not confirmation of camera
+capture. It discovers publishers appearing later and requests transient-local
+`/tf_static` history. Keep the recording short initially (10–20 seconds), then
+press **Ctrl-C in the recorder terminal first** and leave the camera launch
+running until the bag is finalised. Raw image streams can consume substantial
+disk space; inspect `df -h .` and the bag size before long trials. Output goes to
+ignored `recordings/session_TIMESTAMP/` as SQLite `.db3` plus `metadata.yaml`.
+
+```bash
+ros2 bag info recordings/session_TIMESTAMP
+```
+
+Check nonzero message counts for the webcam, D435 colour, aligned depth, colour
+camera info and task status. Check `/cable_pose` when a valid labelled connector
+was present. An absent calibration-dependent topic is expected until calibrated.
+Record trial notes separately: marker colour/type, known ruler distance, camera
+placement, lighting and calibration filenames. Rosbag stores ROS topic messages,
+not RViz screenshots, parameter files or `/mission/next` service request/results.
+`/task_status` stores the current stage/failure flags, not numeric move targets.
+Copy the central YAML/calibration files alongside the bag for reproducibility.
+
+The mission stays at `observe_workspace` until stepped. With measured table
+calibration, `scripts/cablebot.sh next` can accept the workspace observation;
+the next stage requests motion and is rejected in capture mode. Do not run the
+full mission to collect stationary perception data. Depth perception publishes
+independently of mission progression and does not require camera-to-base TF.
+
+For playback, first stop live camera/mission bringup to avoid duplicate publishers:
+
+```bash
+source scripts/env.sh
+ros2 bag play recordings/session_TIMESTAMP
+# In another sourced terminal:
+# ros2 run rviz2 rviz2 -d src/cablebot_bringup/config/cablebot_sim.rviz
+```
+
+Camera Image displays can be used during playback; a standalone RViz session may
+show MoveIt panel errors because no live planning server is running. Recorded
+mission status is playback data, not a newly executing mission. This workflow
+records observations, not physical pickup validation.

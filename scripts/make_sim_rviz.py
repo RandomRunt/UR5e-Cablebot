@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Create cablebot_sim.rviz without RViz's file dialog.
 
-Copies the installed UR MoveIt RViz config and adds two Image displays
+Copies the ROS 2 Humble UR MoveIt RViz config and adds two Image displays
 (webcam and D435). Usage:
     python3 scripts/make_sim_rviz.py [OUTPUT_PATH]
-Default output: ~/cablebot_sim.rviz
+Default output: src/cablebot_bringup/config/cablebot_sim.rviz
 """
 import os
 import sys
+from pathlib import Path
 
 import yaml
 from ament_index_python.packages import get_package_share_directory
@@ -39,8 +40,11 @@ def image_display(name, topic):
 
 
 def main():
-    out = os.path.expanduser(sys.argv[1] if len(sys.argv) > 1 else '~/cablebot_sim.rviz')
-    src = os.path.join(get_package_share_directory('ur_moveit_config'), 'config', 'moveit.rviz')
+    if os.environ.get('ROS_DISTRO') != 'humble':
+        raise SystemExit('Source scripts/env.sh first (ROS 2 Humble on Ubuntu 22.04 LTS).')
+    default = Path(__file__).resolve().parents[1] / 'src/cablebot_bringup/config/cablebot_sim.rviz'
+    out = os.path.expanduser(sys.argv[1] if len(sys.argv) > 1 else str(default))
+    src = os.path.join(get_package_share_directory('ur_moveit_config'), 'rviz', 'view_robot.rviz')
     with open(src) as f:
         cfg = yaml.safe_load(f)
     displays = cfg['Visualization Manager']['Displays']

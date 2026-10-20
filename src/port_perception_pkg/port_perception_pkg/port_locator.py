@@ -4,19 +4,26 @@ import cv2
 import numpy as np
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
 from cv_bridge import CvBridge
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
 from cablebot_interfaces.msg import WorkspaceWaypoints
 from .vision import marker, project
+from cable_perception_pkg.black_detection import black_objects, draw_roi
 
 class PortLocator(Node):
     def __init__(self):
         super().__init__('port_locator')
         for name, value in dict(calibration_file='', frame='base_link', waypoint_z=0.35,
                                 fixture_offset=[0.0, -0.15], min_area=100.0,
+                                detection_mode='markers', black_max_value=65,
+                                cable_roi=[0.0, 0.0, 0.0, 0.0],
+                                fixture_roi=[0.0, 0.0, 0.0, 0.0],
                                 tool_quaternion=[1.0, 0.0, 0.0, 0.0]).items():
             self.declare_parameter(name, value)
+        if self.get_parameter('detection_mode').value not in ('markers', 'black'):
+            raise ValueError('detection_mode must be markers or black')
         self.bridge = CvBridge()
         self.matrix = None
         filename = self.get_parameter('calibration_file').value
@@ -32,17 +39,32 @@ class PortLocator(Node):
         self.pub = self.create_publisher(WorkspaceWaypoints, '/workspace_waypoints', 10)
         self.debug = self.create_publisher(Image, '/webcam/debug_image', 10)
         self.pixels = self.create_publisher(String, '/webcam/detections', 10)
-        self.create_subscription(Image, '/webcam/image_raw', self.on_image, 10)
+        self.create_subscription(Image, '/webcam/image_raw', self.on_image, qos_profile_sensor_data)
         if self.matrix is None:
             self.get_logger().warning('No table calibration: pixel/debug outputs only; no robot waypoints')
 
     def on_image(self, msg):
         image = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
         area = self.get_parameter('min_area').value
-        # Cable marker: blue (USB-A) or yellow (RJ45). Fixture reference: red.
-        cable = marker(image, [([95,100,60],[135,255,255]), ([20,100,80],[35,255,255])], area)
-        fixture = marker(image, [([0,120,80],[10,255,255]), ([170,120,80],[179,255,255])], area)
-        self.pixels.publish(String(data=json.dumps(dict(cable=cable, fixture=fixture))))
+        mode = self.get_parameter('detection_mode').value
+        cable = fixture = None
+        if mode == 'black':
+            regions = [self.get_parameter(name).value for name in ('cable_roi', 'fixture_roi')]
+            a, b = regions
+            overlap = (min(a[0]+a[2], b[0]+b[2]) > max(a[0], b[0]) and
+                       min(a[1]+a[3], b[1]+b[3]) > max(a[1], b[1]))
+            detections = [black_objects(image, roi, self.get_parameter('black_max_value').value, area)
+                          for roi in regions]
+            if not overlap:
+                cable, fixture = [items[0]['pixel'] if len(items) == 1 else None for items in detections]
+            for roi, label, items in zip(regions, ('cable region', 'fixture region'), detections):
+                draw_roi(image, roi, label)
+                for item in items:
+                    cv2.drawContours(image, [item['contour']], -1, (0, 180, 255), 2)
+        else:
+            cable = marker(image, [([95,100,60],[135,255,255]), ([20,100,80],[35,255,255])], area)
+            fixture = marker(image, [([0,120,80],[10,255,255]), ([170,120,80],[179,255,255])], area)
+        self.pixels.publish(String(data=json.dumps(dict(mode=mode, cable=cable, fixture=fixture))))
         for label, point in [('cable', cable), ('fixture', fixture)]:
             if point:
                 pixel = tuple(int(v) for v in point)
@@ -61,7 +83,7 @@ class PortLocator(Node):
         out.header.stamp = msg.header.stamp
         out.header.frame_id = self.get_parameter('frame').value
         out.cable_id = 'cable_1'
-        out.confidence = 1.0  # Marker present; not a statistical calibration estimate.
+        out.confidence = 0.5 if mode == 'black' else 1.0  # Heuristic, not a calibrated probability.
         offset = self.get_parameter('fixture_offset').value
         quat = self.get_parameter('tool_quaternion').value
         for pose, xy in [(out.waypoint_1, a), (out.waypoint_2, b + np.array(offset))]:

@@ -31,3 +31,26 @@ def detect_connector(rgb, depth_m, intrinsics, min_area=100.0):
     if len(candidates) != 1:
         return None  # Present exactly one labelled connector to avoid ambiguous selection.
     return candidates[0][1]
+
+
+def detect_black_object(rgb, depth_m, intrinsics, roi, max_value=65, min_area=100.0):
+    """Deproject one dark component; kind/grasp orientation remain unknown."""
+    from .black_detection import black_objects
+    objects = black_objects(rgb, roi, max_value, min_area)
+    if len(objects) != 1:
+        return None
+    obj = objects[0]
+    region = np.zeros(depth_m.shape, np.uint8)
+    cv2.drawContours(region, [obj['contour']], -1, 255, -1)
+    samples = depth_m[(region > 0) & np.isfinite(depth_m) & (depth_m > 0)]
+    if len(samples) < 10:
+        return None
+    u, v = obj['pixel']
+    # A centroid can fall outside a curved cable. Require local depth on foreground.
+    if not region[v, u] or not np.isfinite(depth_m[v, u]) or depth_m[v, u] <= 0:
+        return None
+    z = float(depth_m[v, u])
+    fx, fy, cx, cy = intrinsics
+    if fx <= 0 or fy <= 0:
+        raise ValueError('Invalid camera intrinsics')
+    return dict(kind='unknown', pixel=(u, v), xyz=((u-cx)*z/fx, (v-cy)*z/fy, z))
