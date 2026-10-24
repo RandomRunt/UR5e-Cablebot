@@ -21,7 +21,7 @@ D435   -> cablebot_perception -> /cable_pose -----------+-> cablebot_mission
 
 ## Package migration (2026-10-24)
 
-The workspace now has six packages: `cablebot_interfaces`, `cablebot_perception`,
+The workspace now has seven packages: `cablebot_description`, `cablebot_interfaces`, `cablebot_perception`,
 `cablebot_mission`, `cablebot_motion`, `cablebot_gripper` and `cablebot_bringup`.
 Both perception nodes share a package but remain independent processes. Node
 names, topics, service/action names and YAML parameter sections are unchanged.
@@ -38,7 +38,8 @@ the new layout. Local node-parameter YAML files remain compatible.
 D435 port identification is planned in `cablebot_perception/port_detector.py`;
 it is not implemented or consumed by the current mission. The old full
 manipulation/UI/verification/static-frame nodes and empty deployment packages
-were removed. Fixed camera/fixture TF still requires measured registration;
+were removed. A populated `cablebot_description` package now supplies fake-mode
+table visuals, reference collision boxes and an optional tool stub. Fixed camera/fixture TF still requires measured registration;
 use upstream TF publishers or the robot model rather than placeholder transforms.
 
 ## 1. Build and environment
@@ -185,8 +186,10 @@ for those upstream camera options.
 
 The fake driver and MoveIt both select `joint_trajectory_controller`; all nodes
 use wall time. MoveIt, RViz and the motion endpoint share expanded URDF/SRDF and
-kinematics. The upstream empty-arm model uses `tool0`; it has no measured gripper
-TCP or camera mount. The integrated robot launch defaults to fake hardware. See the real-robot connection below.
+kinematics. Fake mode also shares the reference-table Xacro with the driver, uses a
+folded initial pose and loads the table plus four safety boxes into MoveIt. The
+end effector remains `tool0` unless the optional uncalibrated stub is enabled;
+there is no measured gripper TCP or camera mount. The integrated robot launch defaults to fake hardware. See the real-robot connection below.
 For a custom gripper model, use section 6 and set
 `launch_robot:=false` to run cameras and mission alongside your deployment stack.
 
@@ -233,6 +236,48 @@ stepping. A failure requires reset. Disable groups with `launch_robot:=false`,
 headless robot tests. `d435_serial:=_SERIAL_NUMBER` selects a specific D435 using
 the upstream serial-number string convention. Stop duplicate servers before
 switching between mock and integrated launches. Ctrl-C stops the parent launch.
+
+### Simulation table and workspace boundaries
+
+For hardware-free planning with the table, boundaries and RViz, from the repository root:
+
+```bash
+scripts/cablebot.sh sim
+# Another terminal:
+scripts/cablebot.sh plan 0.40 0.10 0.35
+```
+
+`sim` overrides local launch defaults with fake hardware and disabled cameras,
+perception, mission and gripper; it rejects attempts to enable these physical
+subsystems. Plan-only is the default. Stop it before changing variants:
+
+```bash
+scripts/cablebot.sh sim end_effector_stub:=true tcp_link:=gripper_tcp
+# Or fake execution (inspect the simulated scene first):
+scripts/cablebot.sh sim execute:=true scene_ready:=true
+# Or restore upstream scene/startup:
+scripts/cablebot.sh sim simulation_scene:=false
+```
+
+Use `launch_rviz:=false` for headless operation. The `pickup` entrypoint still
+supports independently configured real/fake integrated setups.
+
+
+The [description package](../src/cablebot_description/README.md) includes the
+reference Burger Bot table mesh and exact back/side/front/ceiling box parameters.
+`simulation_scene:=auto` enables them in fake mode only. `simulation_scene:=false`
+restores the upstream empty-arm model/startup; explicit reference geometry or
+`end_effector_stub:=true` is rejected in real mode. The optional stub requires the
+simulation scene and adds an unmeasured `gripper_tcp`; it is not a deployment TCP.
+
+The `simulation_scene` node waits for `/apply_planning_scene` and adds only its
+five named collision objects. It does not remove other world/payload objects.
+Wait for its acceptance log before planning. `/motion/move` checks that required
+objects exist; removal causes planning/execution rejection. Restart bringup after
+a MoveIt restart. Loading geometry does not set `scene_ready` or enable execution.
+The objects are simulation planning boundaries, not certified safety functions or
+measurements of the actual Cablebot setup. Use the README's at-home instructions
+for a camera-free launch with RViz.
 
 ## 2. First test: no hardware
 
@@ -550,6 +595,10 @@ source scripts/env.sh
 /usr/bin/python3 tests/test_pickup_units.py
 /usr/bin/python3 tests/test_cli_routing.py  # fake CLI routing; no hardware
 /usr/bin/python3 tests/test_bringup_config.py  # Humble configuration only; no nodes
+/usr/bin/python3 tests/test_simulation_scene.py # geometry/model construction, no nodes
+# Run separately: fake-only headless MoveIt integration in DDS domain 97
+/usr/bin/python3 tests/test_simulation_planning.py
+# Optional uncalibrated tool variant: append --stub
 /usr/bin/python3 tests/test_mock_mission.py
 /usr/bin/python3 tests/test_gripper_serial.py
 /usr/bin/python3 tests/test_gripper_transport.py

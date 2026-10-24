@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <!-- SIMULATION PLACEHOLDER ONLY. Replace body, TCP and mounting orientation
+       with measured CAD/calibration. No fingers, actuator or jaw joint simulated. -->
+  <xacro:macro name="cablebot_end_effector_stub" params="parent:=tool0">
+    <link name="end_effector_stub_link">
+      <visual>
+        <origin xyz="0 0 0.06"/><geometry><box size="0.08 0.08 0.12"/></geometry>
+        <material name="uncalibrated_tool_orange"><color rgba="1 0.5 0 0.75"/></material>
+      </visual>
+      <collision><origin xyz="0 0 0.06"/><geometry><box size="0.08 0.08 0.12"/></geometry></collision>
+    </link>
+    <joint name="end_effector_stub_mount" type="fixed"><parent link="${parent}"/><child link="end_effector_stub_link"/></joint>
+    <link name="gripper_tcp"/>
+    <joint name="uncalibrated_gripper_tcp" type="fixed">
+      <parent link="end_effector_stub_link"/><child link="gripper_tcp"/><origin xyz="0 0 0.12"/>
+    </joint>
+  </xacro:macro>
+</robot>

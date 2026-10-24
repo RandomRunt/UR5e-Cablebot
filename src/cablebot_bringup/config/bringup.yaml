@@ -16,6 +16,8 @@ bringup:
     robot_calibration: ''  # Extracted UR factory calibration YAML
     launch_robot: true
     launch_rviz: true
+    simulation_scene: auto # auto = reference table/safety boxes in FAKE mode only
+    end_effector_stub: false # Uncalibrated orange tool placeholder, fake only
     launch_webcam: true
     launch_d435: true
     launch_perception: true

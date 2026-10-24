@@ -22,6 +22,43 @@ class CliRouting(unittest.TestCase):
                                     cwd=ROOT, env=environment, check=True, capture_output=True)
             return result.stdout.decode().rstrip('\0').split('\0')
 
+    def test_sim_defaults_disable_physical_subsystems(self):
+        args = self.route('sim', 'bringup_config:=/tmp/local-real.yaml')
+        self.assertEqual(args[:3], ['launch', 'cablebot_bringup', 'pickup.launch.py'])
+        values = dict(arg.split(':=', 1) for arg in args[3:] if ':=' in arg)
+        self.assertEqual(values['robot_mode'], 'fake')
+        self.assertEqual(values['launch_robot'], 'true')
+        self.assertEqual(values['launch_rviz'], 'true')
+        for name in ('webcam', 'd435', 'perception', 'gripper', 'mission'):
+            self.assertEqual(values['launch_' + name], 'false')
+        for name in ('execute', 'scene_ready', 'end_effector_stub'):
+            self.assertEqual(values[name], 'false')
+        self.assertEqual(values['simulation_scene'], 'true')
+        self.assertEqual(values['tcp_link'], 'tool0')
+
+    def test_sim_forwards_explicit_simulation_options(self):
+        args = self.route('sim', 'end_effector_stub:=true', 'tcp_link:=gripper_tcp',
+                          'launch_rviz:=false', 'execute:=true', 'scene_ready:=true')
+        values = dict(arg.split(':=', 1) for arg in args[3:] if ':=' in arg)
+        self.assertEqual(values['end_effector_stub'], 'true')
+        self.assertEqual(values['tcp_link'], 'gripper_tcp')
+        self.assertEqual(values['launch_rviz'], 'false')
+        self.assertEqual(values['execute'], 'true')
+        self.assertEqual(values['robot_mode'], 'fake')
+        args = self.route('sim', 'simulation_scene:=false')
+        values = dict(arg.split(':=', 1) for arg in args[3:] if ':=' in arg)
+        self.assertEqual(values['simulation_scene'], 'false')
+
+    def test_sim_rejects_physical_subsystems(self):
+        for option in ('robot_mode:=real', 'launch_robot:=false', 'launch_webcam:=true',
+                       'launch_d435:=true', 'launch_perception:=true',
+                       'launch_gripper:=true', 'launch_mission:=true'):
+            with self.subTest(option=option):
+                with self.assertRaises(subprocess.CalledProcessError) as error:
+                    self.route('sim', option)
+                self.assertEqual(error.exception.returncode, 2)
+                self.assertIn(b'sim requires fake hardware', error.exception.stderr)
+
     def test_webcam_legacy_device_and_forwarding(self):
         args = self.route('webcam', '-p', 'device:=/dev/video-test',
                           '-p', 'image_size:=[800,600]')

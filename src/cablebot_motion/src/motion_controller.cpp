@@ -24,6 +24,7 @@ class MotionController : public rclcpp::Node {
     return get_parameter(name).get_value<T>();
   }
   void initialise() {
+    required_objects_ = param<std::vector<std::string>>("required_scene_objects", {});
     enabled_ = param<bool>("execution_enabled", false);
     scene_ready_ = param<bool>("scene_ready", false);
     payload_ready_ = param<bool>("payload_geometry_configured", false);
@@ -64,6 +65,7 @@ class MotionController : public rclcpp::Node {
             !std::isfinite(norm) || norm < 1e-6)
           throw std::runtime_error("Invalid target pose");
         q.x/=norm; q.y/=norm; q.z/=norm; q.w/=norm;
+        checkRequiredScene();
         move_->setStartStateToCurrentState();
         move_->clearPoseTargets();
         moveit::planning_interface::MoveGroupInterface::Plan plan;
@@ -88,6 +90,7 @@ class MotionController : public rclcpp::Node {
         }
         move_->clearPoseTargets();
         if (stopped_) throw std::runtime_error("Stop requested during planning");
+        if (req->execute) checkRequiredScene();
         if (req->execute && move_->execute(plan) != moveit::core::MoveItErrorCode::SUCCESS)
           throw std::runtime_error("Trajectory execution failed/stopped");
         if (stopped_) throw std::runtime_error("Motion stopped");
@@ -140,13 +143,20 @@ class MotionController : public rclcpp::Node {
     RCLCPP_INFO(get_logger(), "Motion ready; execution=%s", enabled_ ? "enabled" : "disabled");
   }
  private:
+  void checkRequiredScene() {
+    if (required_objects_.empty()) return;
+    auto objects = scene_.getObjects(required_objects_);
+    for (const auto &id : required_objects_)
+      if (objects.find(id) == objects.end())
+        throw std::runtime_error("Required simulation collision object missing: " + id);
+  }
   bool enabled_, scene_ready_, payload_ready_;
   double speed_, accel_;
   std::atomic<bool> stopped_{false};
   std::mutex mutex_;
   std::string frame_, tcp_, group_name_;
   std::vector<double> dims_, offset_;
-  std::vector<std::string> touch_;
+  std::vector<std::string> touch_, required_objects_;
   std::unique_ptr<moveit::planning_interface::MoveGroupInterface> move_;
   moveit::planning_interface::PlanningSceneInterface scene_;
   rclcpp::CallbackGroup::SharedPtr work_group_, stop_group_;

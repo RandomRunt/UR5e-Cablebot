@@ -5,6 +5,23 @@ cd "$CABLEBOT_ROOT"
 command_name="${1:-help}"
 if [[ $# -gt 0 ]]; then shift; fi
 case "$command_name" in
+  sim)
+    # Explicit CLI defaults override any machine-local real-hardware settings.
+    # Allow headless/scene/tool/execution options, but never physical subsystems.
+    for arg in "$@"; do
+      case "$arg" in
+        robot_mode:=fake|launch_robot:=true|launch_webcam:=false|launch_d435:=false|launch_perception:=false|launch_gripper:=false|launch_mission:=false) ;;
+        robot_mode:=*|launch_robot:=*|launch_webcam:=*|launch_d435:=*|launch_perception:=*|launch_gripper:=*|launch_mission:=*)
+          echo 'sim requires fake hardware and disables cameras, perception, mission and gripper; use pickup for other setups.' >&2
+          exit 2 ;;
+      esac
+    done
+    exec ros2 launch cablebot_bringup pickup.launch.py \
+      robot_mode:=fake launch_robot:=true launch_rviz:=true \
+      launch_webcam:=false launch_d435:=false launch_perception:=false \
+      launch_gripper:=false launch_mission:=false \
+      simulation_scene:=true end_effector_stub:=false tcp_link:=tool0 \
+      execute:=false scene_ready:=false "$@" ;;
   capture) exec ros2 launch cablebot_bringup capture.launch.py "$@" ;;
   record) exec "$CABLEBOT_ROOT/scripts/record_session.sh" "$@" ;;
   pickup) exec ros2 launch cablebot_bringup pickup.launch.py "$@" ;;
@@ -56,6 +73,10 @@ Usage: scripts/cablebot.sh COMMAND [args]
   capture [launch arguments]                    # camera session, execution disabled
   record [OUTPUT_DIRECTORY] [rosbag options]     # Ctrl-C finalises the bag
   pickup [launch arguments]                     # UR5e (fake default) + cameras + mission
+  sim [launch arguments]                        # fake UR5e + table/boundaries + RViz; no devices
+    end_effector_stub:=true tcp_link:=gripper_tcp # optional uncalibrated tool
+    execute:=true scene_ready:=true              # enable FAKE execution
+    simulation_scene:=false                      # upstream empty-arm scene/startup
   mock | mission | next | run | reset | stop | status
   webcam [-p device:=/dev/video0]                 # V4L2; ROS arguments forwarded
   workspace | realsense | depth                   # ROS arguments forwarded

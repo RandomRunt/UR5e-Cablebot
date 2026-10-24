@@ -4,6 +4,7 @@ All three MoveIt clients use the same expanded model. Wall time is intentional:
 fake ros2_control hardware does not publish /clock.
 """
 import os
+import xml.etree.ElementTree as ET
 import xacro
 import yaml
 from ament_index_python.packages import get_package_share_directory
@@ -22,6 +23,17 @@ def start(context):
     if mode not in ('fake', 'real'):
         raise ValueError('robot_mode must be fake or real')
     real = mode == 'real'
+    # Context defaults also support older direct launch-construction callers.
+    scene_option = context.launch_configurations.get('simulation_scene', 'auto')
+    stub_option = context.launch_configurations.get('end_effector_stub', 'false')
+    if scene_option not in ('auto', 'true', 'false') or stub_option not in ('true', 'false'):
+        raise ValueError('Invalid simulation_scene/end_effector_stub option')
+    simulation = not real if scene_option == 'auto' else scene_option == 'true'
+    stub = stub_option == 'true'
+    if real and (simulation or stub):
+        raise ValueError('Reference scene and end-effector stub are simulation-only')
+    if stub and not simulation:
+        raise ValueError('end_effector_stub requires simulation_scene')
     calibration = value('robot_calibration')
     if real:
         if not value('robot_ip').strip():
@@ -49,11 +61,32 @@ def start(context):
         with open(os.path.join(moveit, 'config', name)) as stream:
             return yaml.safe_load(stream)
 
+    description_file = os.path.join(ur, 'urdf', 'ur.urdf.xacro')
+    scene_nodes = []
+    required_objects = []
+    if simulation:
+        description = share('cablebot_description')
+        filename = 'cablebot_sim_stub.urdf.xacro' if stub else 'cablebot_sim.urdf.xacro'
+        description_file = os.path.join(description, 'urdf', filename)
+        # Absolute description file keeps upstream UR config/calibration ownership.
+        driver_args['description_file'] = description_file
+        scene_file = os.path.join(description, 'config', 'simulation_scene.yaml')
+        with open(scene_file) as stream:
+            required_objects = [item['id'] for item in yaml.safe_load(stream)['objects']]
+        scene_nodes = [Node(package='cablebot_bringup', executable='simulation_scene',
+                            output='screen', parameters=[{'scene_file': scene_file}])]
     robot = {'robot_description': xacro.process_file(
-        os.path.join(ur, 'urdf', 'ur.urdf.xacro'),
-        mappings=model_args).toxml()}
-    semantic = {'robot_description_semantic': xacro.process_file(
-        os.path.join(moveit, 'srdf', 'ur.srdf.xacro'), mappings={'name': 'ur'}).toxml()}
+        description_file, mappings=model_args).toxml()}
+    semantic_xml = xacro.process_file(
+        os.path.join(moveit, 'srdf', 'ur.srdf.xacro'), mappings={'name': 'ur'}).toxml()
+    if stub:
+        semantic_root = ET.fromstring(semantic_xml)
+        # tool0/flange are zero-geometry fixed frames: the physical mounting
+        # neighbour is wrist_3_link. Exclude this contact pair only.
+        ET.SubElement(semantic_root, 'disable_collisions', link1='wrist_3_link',
+                      link2='end_effector_stub_link', reason='Adjacent')
+        semantic_xml = ET.tostring(semantic_root, encoding='unicode')
+    semantic = {'robot_description_semantic': semantic_xml}
     kinematics = load('kinematics.yaml')
     # Humble UR releases ship either a parameter-file wrapper or a bare mapping.
     if '/**' in kinematics:
@@ -97,12 +130,13 @@ def start(context):
                  'tcp_link': value('tcp_link'),
                  'execution_enabled': value('execute').lower() == 'true',
                  'scene_ready': value('scene_ready').lower() == 'true',
+                 **({'required_scene_objects': required_objects} if simulation else {}),
              }]),
         Node(package='rviz2', executable='rviz2', name='rviz2_moveit', output='screen',
              condition=IfCondition(LaunchConfiguration('launch_rviz')),
              arguments=['-d', os.path.join(share('cablebot_bringup'), 'config', 'cablebot_sim.rviz')],
              parameters=models + [planning]),
-    ]
+    ] + scene_nodes
 
 
 def generate_launch_description():
@@ -116,5 +150,7 @@ def generate_launch_description():
         DeclareLaunchArgument('execute', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('scene_ready', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('launch_rviz', default_value='true'),
+        DeclareLaunchArgument('simulation_scene', default_value='auto', choices=['auto', 'true', 'false']),
+        DeclareLaunchArgument('end_effector_stub', default_value='false', choices=['true', 'false']),
         OpaqueFunction(function=start),
     ])

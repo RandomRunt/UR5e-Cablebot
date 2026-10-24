@@ -21,13 +21,14 @@ flowchart LR
 
 [Editable draw.io diagram](system_architecture.drawio) · [PNG preview](system_architecture.drawio.png)
 
-The diagram shows the six packages, independent nodes, camera feeds, mission interfaces and hardware boundaries. D435 port detection is marked unimplemented; mock endpoints are explicitly synthetic.
+The diagram shows the seven packages, independent nodes, camera feeds, mission interfaces and hardware boundaries. D435 port detection is marked unimplemented; mock endpoints are explicitly synthetic.
 
 ## Packages
 
 | Package | Responsibility |
 | --- | --- |
 | `cablebot_interfaces` | Shared messages, services and actions |
+| `cablebot_description` | UR5e/reference-table Xacro, mesh, scene geometry and optional custom-tool stub |
 | `cablebot_perception` | Independent webcam waypoint and D435 RGB-D nodes, shared segmentation/projection algorithms |
 | `cablebot_mission` | Eight-stage mission, manual stepping, task action and stop/reset handling |
 | `cablebot_motion` | C++ MoveIt motion endpoint, execution gates and held-object collision proxy |
@@ -36,7 +37,7 @@ The diagram shows the six packages, independent nodes, camera feeds, mission int
 
 Nodes remain independently runnable even when they share a package. Node names (`port_locator`, `cable_pose_estimator`, `mission_controller`, `motion_controller`, `gripper_controller`), topics and YAML keys are unchanged.
 
-The former cable/port perception packages are combined. The empty camera, static-frame, UI, verification, description and MoveIt-config scaffolds, alternative OpenCV webcam driver and unfinished full manipulation controller were removed. Camera acquisition uses upstream drivers. Deployment planning overrides belong in `cablebot_bringup/config`; add a populated `cablebot_description` package when measured gripper/TCP/mount geometry is available. Calibrated fixed-camera TF can be launched with the upstream `tf2_ros` static transform publisher; moving mounts need the robot TF chain. No placeholder transforms are supplied.
+The former cable/port perception packages are combined. Camera acquisition uses upstream drivers. The now-populated [description package](src/cablebot_description/README.md) provides the fake-mode table and tool extension point; deployment planning/calibration settings remain in `cablebot_bringup/config`. No measured camera registration or real gripper TCP is supplied.
 
 ## Build and run
 
@@ -51,7 +52,8 @@ scripts/cablebot.sh next       # terminal 2: one stage; repeat eight times
 When upgrading an existing checkout, use a clean Humble terminal and move old `build/`, `install/` and `log/` directories outside the workspace before rebuilding. Old generated package indexes can retain removed names. Do not source an old workspace overlay before the migration build. Local `config/local/*.yaml` node parameters remain compatible.
 
 ```bash
-scripts/cablebot.sh pickup     # fake UR5e, cameras, plan-only defaults
+scripts/cablebot.sh sim        # home: fake UR5e, table/boundaries, RViz; no devices
+scripts/cablebot.sh pickup     # integrated: robot, cameras and mission; plan-only defaults
 scripts/cablebot.sh capture    # stationary recording setup; execution disabled
 scripts/cablebot.sh record     # requires live camera frames before recording
 scripts/cablebot.sh webcam -p device:=/dev/video0
@@ -61,17 +63,15 @@ scripts/cablebot.sh depth
 
 ## At-home planning (no hardware)
 
-After building, run from the repository root. No cameras, robot Ethernet or Teensy connection is needed.
+After building all seven packages (including `cablebot_description`), run from the repository root. No cameras, robot Ethernet or Teensy connection is needed.
 
-**Terminal 1 — fake UR5e + MoveIt + RViz:**
+**Terminal 1 — fake UR5e + table/boundaries + MoveIt + RViz:**
 
 ```bash
-scripts/cablebot.sh pickup \
-  robot_mode:=fake launch_robot:=true launch_rviz:=true \
-  launch_webcam:=false launch_d435:=false launch_perception:=false \
-  launch_gripper:=false launch_mission:=false \
-  tcp_link:=tool0 execute:=false scene_ready:=false
+scripts/cablebot.sh sim
 ```
+
+`sim` explicitly selects fake hardware and disables cameras, perception, mission and gripper, overriding machine-local launch defaults. It starts plan-only with `tool0`. Wait for `Simulation table + four safety boxes accepted by MoveIt` before planning. RViz shows the table and collision boundaries; empty camera displays can be disabled.
 
 **Terminal 2 — plan a target:**
 
@@ -81,20 +81,46 @@ scripts/cablebot.sh plan 0.40 0.10 0.35
 
 XYZ is in metres in `base_link`, with a fixed downward tool orientation. Success reports `Plan valid; not executed`; the current robot state stays stationary. Use RViz's **MotionPlanning → Plan** to explore goals and preview paths. Disable the empty camera displays if desired.
 
-To animate the fake robot, stop terminal 1 and rerun its command with `execute:=true scene_ready:=true`, keeping `robot_mode:=fake`. Then:
+To animate the fake robot, stop terminal 1 and relaunch:
+
+```bash
+scripts/cablebot.sh sim execute:=true scene_ready:=true
+```
+
+Then run individually in terminal 2:
 
 ```bash
 scripts/cablebot.sh move 0.40 0.10 0.35
 scripts/cablebot.sh linear 0.40 0.10 0.30
 ```
 
-These are empty-arm fake-hardware tests: the default scene has no measured table, fixture or gripper geometry. `scene_ready` asserts readiness of the simulated scene. The separate `mock` command tests mission sequencing with synthetic responses; it does not animate the robot.
+Fake mode now includes the Burger Bot reference table and four thin collision boxes (back, side, front and ceiling), plus a folded startup pose below the ceiling. These are simulation reference dimensions, not measured Cablebot geometry. `scene_ready` asserts readiness of the simulated scene. The separate `mock` command tests mission sequencing with synthetic responses; it does not animate the robot.
 
 See [PICKUP_TESTING.md](docs/PICKUP_TESTING.md) for independent tests, configuration, calibration, real robot setup, motion gates and hardware limitations. The [Teensy gripper guide](firmware/teensy_gripper/README.md) covers OPEN/CLOSE/HOME commands, pin-6 servo control and INA219 voltage/current/power telemetry. Actuation requires verified firmware configuration; measured jaw/grip feedback and hardware validation remain outstanding. Measured camera/TCP calibration and validated collision geometry are required before pickup.
 
 The [original design proposal](docs/ORIGINAL_DESIGN.md) is a historical reference; the system diagram above reflects the current package/runtime architecture. Future port identification, insertion/contact monitoring and seating verification require implementation and validation; reserved interface definitions do not establish working behaviour.
 
 Use `scripts/cablebot.sh` as the single operational entrypoint. Redundant simulation/terminal wrappers and the obsolete architecture generator were removed. Calibration (`calibrate_webcam.py`) and RViz generation (`make_sim_rviz.py`) remain separate tools; environment setup and recording preflight remain shared helpers.
+
+## Table setup and custom end-effector stub
+
+`simulation_scene:=auto` (default) loads the table/safety boxes in fake mode only. Use `simulation_scene:=false` to restore the upstream empty-arm scene and upright startup pose. Real mode keeps its original model and rejects explicit reference-scene/stub options. These MoveIt collision boxes are software planning obstacles, not certified UR safety planes.
+
+To try a custom-tool placeholder, stop the previous simulation and launch:
+
+```bash
+scripts/cablebot.sh sim end_effector_stub:=true tcp_link:=gripper_tcp
+```
+
+To restore the upstream scene/startup instead:
+
+```bash
+scripts/cablebot.sh sim simulation_scene:=false
+```
+
+The placeholder is disabled by default. The orange 80×80×120 mm box and 120 mm TCP offset are **unmeasured simulation placeholders**, not your actual gripper. Edit [end_effector_stub.xacro](src/cablebot_description/urdf/end_effector_stub.xacro) when your CAD, collision geometry and measured TCP are available. The stub does not animate its jaws or connect to Teensy.
+
+See [description setup and provenance](src/cablebot_description/README.md) for dimensions and file ownership. The table mesh and safety-box values come from [MTRN4231 Burger Bot](https://github.com/jacobRaw/MTRN4231_burger_bot/tree/main/src), pinned to commit `2978263ea83b0ee9cd9fb49e23a5c799b5f3a8c2`. The motion endpoint requires all five scene objects before planning; loading them does not enable execution or assert deployment readiness.
 
 ## Gripper / Teensy bench testing
 

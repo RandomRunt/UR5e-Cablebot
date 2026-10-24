@@ -10,5 +10,6 @@ setup(
     install_requires=['setuptools'], zip_safe=True,
     maintainer='Cablebot team', maintainer_email='cablebot@example.com',
     description='Cablebot launch, configuration, recording and mock integration.', license='MIT',
-    entry_points={'console_scripts': ['mock_backend = cablebot_bringup.mock_backend:main']},
+    entry_points={'console_scripts': ['mock_backend = cablebot_bringup.mock_backend:main',
+                                        'simulation_scene = cablebot_bringup.simulation_scene:main']},
 )

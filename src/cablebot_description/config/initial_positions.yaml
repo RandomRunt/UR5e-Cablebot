@@ -1,0 +1,7 @@
+# Fake-hardware start only: folded below the simulation ceiling. Not a home command.
+shoulder_pan_joint: -1.57079632679
+shoulder_lift_joint: -1.57079632679
+elbow_joint: -1.57079632679
+wrist_1_joint: -1.57079632679
+wrist_2_joint: 1.57079632679
+wrist_3_joint: 0.0

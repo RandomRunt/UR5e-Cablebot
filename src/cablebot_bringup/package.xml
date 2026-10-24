@@ -10,6 +10,10 @@
   <depend>cablebot_perception</depend>
   <depend>cablebot_mission</depend>
   <depend>cablebot_motion</depend>
+  <exec_depend>cablebot_description</exec_depend>
+  <exec_depend>moveit_msgs</exec_depend>
+  <exec_depend>shape_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
   <depend>cablebot_gripper</depend>
   <depend>rclpy</depend>
   <depend>std_srvs</depend>
