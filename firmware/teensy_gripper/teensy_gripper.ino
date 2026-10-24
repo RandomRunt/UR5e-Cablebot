@@ -70,7 +70,7 @@ void telemetry() {
   out["bus_voltage_v"] = busV; out["shunt_voltage_mv"] = shuntMv;
   out["current_a"] = currentA; out["power_w"] = powerW;
   out["commanded_pulse_us"] = commandedPulse;
-  out["detail"] = !config::SHUNT_VERIFIED ? "Provisional shunt scaling; verify resistor" : detail;
+  out["detail"] = !config::SHUNT_VERIFIED && !fault ? "Provisional shunt scaling; verify resistor" : detail;
   serializeJson(out, Serial); Serial.println();
 }
 void command(JsonDocument &in) {
@@ -83,7 +83,7 @@ void command(JsonDocument &in) {
     reply(id, true, "Servo signal detached; external power remains on", true); return;
   }
   if (!strcmp(cmd, "REARM")) {
-    if (active || !configured() || !healthy()) { reply(id, false, "Configuration/sensor/limits not ready"); return; }
+    if (active || !configured() || !healthy() || elapsed(millis(), sampled, 150)) { reply(id, false, "Configuration/sensor/limits not ready"); return; }
     fault = false; detail = "Rearmed"; reply(id, true, detail, true); return;
   }
   if (!strcmp(cmd, "MOVE")) {
@@ -102,9 +102,12 @@ void command(JsonDocument &in) {
     reply(id, false, "Fault/stale sensor; inspect hardware and REARM"); return;
   }
   commandedPulse = pulse;
-  // Set the requested pulse before attach as well as after; no automatic boot motion.
-  servo.writeMicroseconds(pulse); servo.attach(config::SERVO_PIN, config::MIN_PULSE_US, config::MAX_PULSE_US);
+  // Teensy Servo.attach() resets to its default pulse. Keep timer interrupts
+  // masked until the configured pulse is written, avoiding a default-pulse twitch.
+  noInterrupts();
+  servo.attach(config::SERVO_PIN, config::MIN_PULSE_US, config::MAX_PULSE_US);
   servo.writeMicroseconds(pulse);
+  interrupts();
   active = true; activeId = id; started = millis(); detail = "Servo command active";
 }
 void setup() {

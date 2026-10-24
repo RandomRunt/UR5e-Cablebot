@@ -21,4 +21,5 @@ exec ros2 bag record --storage sqlite3 --output "$output" \
   /camera/camera/aligned_depth_to_color/image_raw \
   /camera/camera/aligned_depth_to_color/camera_info \
   /depth/debug_image /workspace_waypoints /cable_pose /task_status \
+  /gripper_state /gripper/telemetry \
   /tf /tf_static /rosout

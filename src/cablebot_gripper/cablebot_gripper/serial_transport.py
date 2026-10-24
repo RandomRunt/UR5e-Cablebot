@@ -42,6 +42,8 @@ class SerialTransport:
 
     def request(self, command, timeout, canceled=lambda: False):
         with self.condition:
+            if self.error:
+                raise RuntimeError(self.error)
             if self.pending is not None:
                 raise RuntimeError('Serial transaction already active')
             self.sequence += 1

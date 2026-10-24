@@ -31,7 +31,7 @@ The diagram shows the six packages, independent nodes, camera feeds, mission int
 | `cablebot_perception` | Independent webcam waypoint and D435 RGB-D nodes, shared segmentation/projection algorithms |
 | `cablebot_mission` | Eight-stage mission, manual stepping, task action and stop/reset handling |
 | `cablebot_motion` | C++ MoveIt motion endpoint, execution gates and held-object collision proxy |
-| `cablebot_gripper` | Disabled/mock/Teensy serial gripper endpoint |
+| `cablebot_gripper` | Disabled/mock/serial gripper action, high-level Teensy commands and INA219 telemetry |
 | `cablebot_bringup` | Integrated and independent launches, central YAML, RViz, recording and explicit synthetic backend |
 
 Nodes remain independently runnable even when they share a package. Node names (`port_locator`, `cable_pose_estimator`, `mission_controller`, `motion_controller`, `gripper_controller`), topics and YAML keys are unchanged.
@@ -90,8 +90,26 @@ scripts/cablebot.sh linear 0.40 0.10 0.30
 
 These are empty-arm fake-hardware tests: the default scene has no measured table, fixture or gripper geometry. `scene_ready` asserts readiness of the simulated scene. The separate `mock` command tests mission sequencing with synthetic responses; it does not animate the robot.
 
-See [PICKUP_TESTING.md](docs/PICKUP_TESTING.md) for independent tests, configuration, calibration, real robot setup, motion gates and hardware limitations. The gripper firmware is still a protocol skeleton requiring motor/sensor implementation. Measured camera/TCP calibration and validated collision geometry are required before pickup.
+See [PICKUP_TESTING.md](docs/PICKUP_TESTING.md) for independent tests, configuration, calibration, real robot setup, motion gates and hardware limitations. The [Teensy gripper guide](firmware/teensy_gripper/README.md) covers OPEN/CLOSE/HOME commands, pin-6 servo control and INA219 voltage/current/power telemetry. Actuation requires verified firmware configuration; measured jaw/grip feedback and hardware validation remain outstanding. Measured camera/TCP calibration and validated collision geometry are required before pickup.
 
 The [original design proposal](docs/ORIGINAL_DESIGN.md) is a historical reference; the system diagram above reflects the current package/runtime architecture. Future port identification, insertion/contact monitoring and seating verification require implementation and validation; reserved interface definitions do not establish working behaviour.
 
 Use `scripts/cablebot.sh` as the single operational entrypoint. Redundant simulation/terminal wrappers and the obsolete architecture generator were removed. Calibration (`calibrate_webcam.py`) and RViz generation (`make_sim_rviz.py`) remain separate tools; environment setup and recording preflight remain shared helpers.
+
+## Gripper / Teensy bench testing
+
+Your Arduino code can own `OPEN`, `CLOSE`, `HOME`, `STOP` and `REARM`; ROS communicates over newline JSON. See the [wiring, firmware configuration and command contract](firmware/teensy_gripper/README.md). After configuring/uploading the firmware:
+
+```bash
+# Terminal 1:
+scripts/cablebot.sh gripper-serial -p serial_device:=/dev/ttyACM0 -p command_enabled:=true
+# Terminal 2 (commands individually):
+scripts/cablebot.sh gripper-telemetry  # Ctrl-C before the next command
+scripts/cablebot.sh gripper-rearm
+scripts/cablebot.sh gripper-open
+scripts/cablebot.sh gripper-close
+scripts/cablebot.sh gripper-home
+scripts/cablebot.sh gripper-stop
+```
+
+No robot or cameras are needed for these commands. High-level completion is not measured grip; the existing mission's jaw-width/grip action remains separate. INA219 data is electrical telemetry, not grasp confirmation.

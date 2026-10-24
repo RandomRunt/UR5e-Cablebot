@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import tty
 import unittest
 
 os.environ['ROS_DOMAIN_ID']='88'
@@ -22,6 +23,7 @@ from std_srvs.srv import Trigger
 class SerialGripper(unittest.TestCase):
     def test_serial_reply_and_timeout(self):
         master,slave=os.openpty()
+        tty.setraw(slave)
         device=os.ttyname(slave)
         stop=threading.Event();commands=[];respond=threading.Event();respond.set()
         streaming=threading.Event();streaming.set()

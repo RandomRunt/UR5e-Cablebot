@@ -46,8 +46,8 @@ return home and repeated cable handling are not implemented in this sequence.
 | RGB-D pickup perception | `src/cablebot_perception/` | Marker-based USB-A/RJ45 classification and depth deprojection; optional full-image cable-shape depth observation reports unknown type and is rejected by the mission. Visual port detection remains unimplemented. |
 | Camera calibration | `scripts/calibrate_webcam.py` | Interactive four-point table calibration helper. Measured deployment calibration still required. |
 | MoveIt motion | `src/cablebot_motion/src/motion_controller.cpp` | Independent motion endpoint, planning/execution controls, stop/rearm and held-object geometry support. Real paths and scene require validation. |
-| Gripper host | `src/cablebot_gripper/` | Mock and Teensy serial modes; pseudo-terminal test exists for host protocol behaviour. |
-| Teensy firmware | `firmware/teensy_gripper/teensy_gripper.ino` | Protocol skeleton; motor control, measured feedback and MCU motion/timeout handling remain incomplete. |
+| Gripper host | `src/cablebot_gripper/` | Existing measured-width action plus gated OPEN/CLOSE/HOME service, STOP/REARM and independent INA219 telemetry reader/watchdog. PTY checks passed for high-level commands, interleaved/idle telemetry, action regression, timeout/cancel and stale telemetry; physical USB/hardware unverified. |
+| Teensy firmware | `firmware/teensy_gripper/` | Arduino reference for pin-6 servo and INA219 on SDA18/SCL19: bounded OPEN/CLOSE/HOME commands, STOP/REARM, electrical limits and telemetry. Actuation disabled pending verified pulses/shunt/limits. Native policy checks passed; full Teensy compilation and physical operation unverified. No measured jaw/grip feedback. |
 | UR5e simulation | `src/cablebot_bringup/launch/pickup.launch.py`, `robot_sim.launch.py`, `scripts/cablebot.sh pickup` | Modular mission/camera/perception/gripper bringup with fake-default UR5e and explicit real mode requiring IP/calibration, shared MoveIt models and camera-enabled RViz. Real-mode launch construction passed; physical connection remains unverified. Headless MoveIt planning and default execution rejection passed; RViz launch-argument isolation checked. Camera capture, GUI rendering and trajectory execution remain unverified. |
 | Robot/deployment configuration | `src/cablebot_bringup/config/` | Central bringup YAML and deployment examples; empty description/MoveIt packages removed. Add measured tool/mount model in a populated description package when available. Measured TCP, camera/fixture registration, collision geometry and controller validation remain required. |
 
@@ -72,6 +72,9 @@ Use checks appropriate to the changed component:
 /usr/bin/python3 tests/test_mock_mission.py
 # Serial host integration; pseudo-terminal in DDS domain 88, no Teensy.
 /usr/bin/python3 tests/test_gripper_serial.py
+# Serial transport and native MCU policy; no ROS graph or hardware.
+/usr/bin/python3 tests/test_gripper_transport.py
+/usr/bin/python3 tests/test_gripper_firmware_policy.py
 # Shell script syntax and patch whitespace.
 bash -n scripts/*.sh
 git diff --check
@@ -83,7 +86,7 @@ camera availability or working Teensy motor firmware. Record hardware testing se
 
 ## Outstanding work
 
-- Complete and validate Teensy motor control and sensor feedback.
+- Configure and compile the Teensy servo/INA219 reference for the exact servo and shunt; validate electrical limits, physical behaviour and measured jaw/grip feedback before mission integration.
 - Measure camera extrinsics, table calibration, fixture registration and gripper TCP; validate pickup orientation.
 - Provide deployment robot/fixture geometry and validate collision scenes and controller selection.
 - Exercise Humble fake-hardware simulation, MoveIt trajectory execution and both real camera streams end to end.
@@ -224,3 +227,12 @@ camera availability or working Teensy motor firmware. Record hardware testing se
 
 - Added a concise hardware-free fake-UR5e/MoveIt/RViz launch, CLI planning example and optional fake execution instructions to README. Explicitly disables cameras, perception, mission and gripper, preserves plan-only defaults, and distinguishes simulated scene assertions from physical validation and mock mission behaviour.
 - Checked documented options against existing launch/CLI definitions and shell-parsed README bash examples; `git diff --check` passed. Documentation only; no ROS nodes, GUI or hardware tests run.
+
+
+### 2026-10-24 — High-level Teensy servo commands and INA219 telemetry
+
+- Added gated `/gripper/control` OPEN/CLOSE/HOME service, STOP/REARM services and CLI shortcuts; your Arduino firmware owns positions and timing. Added `GripperControl` and `GripperTelemetry` interfaces. A single background serial reader handles idle/interleaved telemetry and matching replies; host reports stale telemetry and requires explicit command completion rather than ACK alone.
+- Replaced MCU skeleton with configurable Arduino reference using servo pin 6 and INA219 SDA18/SCL19/3.3V logic with external servo PSU. Includes bounded command windows, serial/USB stop, latched fault/rearm, direct-register voltage/current/power reporting and current/voltage/read/range checks. Defaults refuse actuation until pulses, shunt and limits are configured. HOME is a pulse reference, not measured homing; detaching PWM does not disconnect supply or guarantee physical stop/hold. Full jaw-width MOVE remains explicitly unsupported by this firmware.
+- Preserved the existing measured-width/grip action and mission gates; high-level commands do not fabricate width, object contact or retention. Added firmware/wiring/protocol/bench guide, README/testing/config updates, recorder gripper topics and current circular-node diagram updates.
+- Full six-package Humble build passed; selected interfaces/gripper/bringup rebuild passed. Passed five CLI tests, three transport tests, one native C++ policy harness, ten perception/state tests, three bringup configuration tests, four real/fake/capture construction tests, expanded PTY serial integration and mock mission regression. PTY integration covers idle/interleaved telemetry, OPEN/CLOSE/HOME, ACK-only rejection, REARM, legacy action replies, timeout/STOP, cancellation and stale telemetry. Initial PTY run exposed terminal echo in the test harness; set the PTY raw before synthetic streaming and rerun passed.
+- Python compilation, all shell syntax, diagram XML/embedded PNG checks and `git diff --check` passed. DDS integration ran outside sandbox; no physical devices were accessed. Teensy toolchain is absent: whole-sketch Teensy compilation, flashing, servo pulse calibration, I2C/electrical accuracy/timing, cutoff behaviour and physical gripping remain unverified. Native policy testing is not MCU validation. Exact servo identification/supply and measured position/retention feedback remain required for autonomous pickup.

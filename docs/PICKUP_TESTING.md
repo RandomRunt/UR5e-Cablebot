@@ -411,7 +411,9 @@ Do not run this extra gripper server alongside the full mock launch, which alrea
 
 ### Teensy 4.1 USB serial
 
-The board is known, but motor driver, pins and sensors are not. The host interface is implemented; `firmware/teensy_gripper/teensy_gripper.ino` is a reference protocol skeleton that refuses MOVE until the motor/sensor implementation is supplied. There is no claim that it can drive the current hardware as supplied.
+The current reference hardware is Teensy 4.1, pin-6 SunFounder 20 kg servo, and an INA219 on pins 18/19 with 3.3 V logic and an external servo PSU. The [gripper bench guide](../firmware/teensy_gripper/README.md) documents wiring, firmware setup, high-level OPEN/CLOSE/HOME/STOP commands and continuous `/gripper/telemetry` readings. Your own Arduino code can implement the same JSON contract. The reference sketch defaults to actuation disabled until pulse positions, shunt scaling and electrical limits are verified.
+
+The legacy MOVE protocol below still requires measured jaw position and grip evidence; this servo/INA219 reference explicitly refuses it. High-level commands do not satisfy the mission's grip contract. Physical operation and Teensy compilation remain unverified.
 
 Protocol: newline-delimited JSON, USB Serial, default 115200 baud:
 
@@ -550,6 +552,8 @@ source scripts/env.sh
 /usr/bin/python3 tests/test_bringup_config.py  # Humble configuration only; no nodes
 /usr/bin/python3 tests/test_mock_mission.py
 /usr/bin/python3 tests/test_gripper_serial.py
+/usr/bin/python3 tests/test_gripper_transport.py
+/usr/bin/python3 tests/test_gripper_firmware_policy.py  # native policy, not Teensy compilation
 ```
 
 Unit tests cover stage progression, marker localisation, table projection, RGB-D classification/deprojection, invalid depth and ambiguity. The ROS integration test starts mock nodes only in ROS domain 87, checks all eight manual stages, a full action run, independent gripper control, injected motion failure, cancellation and missing observations. It shuts down its processes afterwards. The serial test uses a pseudo-terminal in ROS domain 88 to verify matching request IDs, open/close feedback and timeout/STOP behaviour without a Teensy. These tests do not validate physical calibration, actual MoveIt paths or Teensy firmware.
@@ -669,7 +673,7 @@ missing; keep camera bringup running in a separate terminal with the same
 best-effort, volatile QoS to accept sensor-data publishers.
 
 The recorder selects camera RGB/depth/camera-info, both debug images, webcam
-pixels, workspace waypoints, cable pose, mission status, TF and ROS logs. Missing
+pixels, workspace waypoints, cable pose, mission status, gripper state/electrical telemetry (if a gripper is running), TF and ROS logs. Missing
 topics remain missing: recorder startup alone is not confirmation of camera
 capture. It discovers publishers appearing later and requests transient-local
 `/tf_static` history. Keep the recording short initially (10–20 seconds), then
