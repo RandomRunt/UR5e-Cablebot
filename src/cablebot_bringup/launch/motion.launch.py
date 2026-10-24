@@ -21,7 +21,7 @@ def start(context):
                   scene_ready=value('scene_ready').lower()=='true')
     configs = [params]
     if value('config'): configs.append(os.path.abspath(value('config')))
-    return [Node(package='manipulation_pkg', executable='motion_controller',
+    return [Node(package='cablebot_motion', executable='motion_controller',
                  output='screen', parameters=configs)]
 
 def generate_launch_description():

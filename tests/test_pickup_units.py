@@ -6,14 +6,41 @@ import cv2
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-for package in ('mission_pkg','port_perception_pkg','cable_perception_pkg'):
+for package in ('cablebot_mission','cablebot_perception'):
     sys.path.insert(0, str(ROOT/'src'/package))
-from mission_pkg.sequence import Sequence, STEPS
-from port_perception_pkg.vision import marker, project
-from cable_perception_pkg.connector_detector import detect_connector, detect_black_object
-from cable_perception_pkg.black_detection import black_objects
+from cablebot_mission.sequence import Sequence, STEPS
+from cablebot_perception.vision import marker, project
+from cablebot_perception.connector_detector import detect_connector, detect_black_object
+from cablebot_perception.black_detection import black_objects, classify_black_shapes
 
 class PickupUnits(unittest.TestCase):
+    def test_full_image_shapes_anywhere_and_rotated(self):
+        for swap in (False, True):
+            image = np.full((300, 500, 3), 240, np.uint8)
+            cable_x, box_x = (350, 100) if swap else (100, 350)
+            polygon = cv2.boxPoints(((cable_x, 150), (150, 12), 35)).astype(np.int32)
+            cv2.fillPoly(image, [polygon], (0, 0, 0))
+            cv2.rectangle(image, (box_x-35, 115), (box_x+35, 185), (0, 0, 0), -1)
+            groups = classify_black_shapes(image)
+            self.assertEqual([len(groups[k]) for k in ('cable', 'fixture', 'unknown')], [1, 1, 0])
+            found = detect_black_object(image, np.full((300, 500), .4),
+                                        (200, 200, 250, 150), [0., 0., 1., 1.], cable_only=True)
+            self.assertEqual(found['kind'], 'unknown')
+            self.assertAlmostEqual(found['pixel'][0], cable_x, delta=1)
+            cv2.rectangle(image, (20, 20), (150, 30), (0, 0, 0), -1)
+            self.assertEqual(len(classify_black_shapes(image)['cable']), 2)
+            self.assertIsNone(detect_black_object(image, np.full((300, 500), .4),
+                                                (200, 200, 250, 150), [0., 0., 1., 1.], cable_only=True))
+
+    def test_shape_ambiguity_and_clipping(self):
+        image = np.full((200, 300, 3), 240, np.uint8)
+        cv2.rectangle(image, (30, 30), (120, 60), (0, 0, 0), -1)
+        cv2.rectangle(image, (0, 100), (180, 110), (0, 0, 0), -1)
+        groups = classify_black_shapes(image)
+        self.assertEqual([len(groups[k]) for k in ('cable', 'fixture', 'unknown')], [0, 0, 1])
+        with self.assertRaises(ValueError):
+            classify_black_shapes(image, cable_min_aspect=1.5)
+
     def test_black_regions_separate_same_colour_objects(self):
         image = np.full((160, 200, 3), 230, np.uint8)
         cv2.rectangle(image, (20, 40), (60, 65), (20, 20, 20), -1)

@@ -92,7 +92,7 @@ def start(context):
                  'trajectory_execution.allowed_goal_duration_margin': 0.5,
                  'trajectory_execution.allowed_start_tolerance': 0.01,
              }]),
-        Node(package='manipulation_pkg', executable='motion_controller', output='screen',
+        Node(package='cablebot_motion', executable='motion_controller', output='screen',
              parameters=models + config + [{
                  'tcp_link': value('tcp_link'),
                  'execution_enabled': value('execute').lower() == 'true',

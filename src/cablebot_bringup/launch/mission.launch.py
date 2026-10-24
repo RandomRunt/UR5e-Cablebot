@@ -15,14 +15,14 @@ def generate_launch_description():
         DeclareLaunchArgument('pickup_config', default_value=''),
         OpaqueFunction(function=start_mission),
         Node(package='cablebot_bringup', executable='mock_backend', output='screen', condition=IfCondition(mock)),
-        Node(package='gripper_control_pkg', executable='gripper_controller', output='screen',
+        Node(package='cablebot_gripper', executable='gripper_controller', output='screen',
              parameters=[{'mode':'mock'}], condition=IfCondition(mock)),
     ])
 
 
 def start_mission(context):
     config = LaunchConfiguration('pickup_config').perform(context)
-    return [Node(package='mission_pkg', executable='mission_controller', output='screen',
+    return [Node(package='cablebot_mission', executable='mission_controller', output='screen',
                  parameters=([config] if config else []) + [{
                      'pickup_orientation_calibrated': ParameterValue(
                          LaunchConfiguration('pickup_orientation_calibrated'), value_type=bool),

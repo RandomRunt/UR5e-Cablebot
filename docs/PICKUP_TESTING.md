@@ -2,19 +2,44 @@
 
 This implementation stops with the cable **held at the fixture staging waypoint**. It does not insert, release, return home, or loop over multiple cables. Test one labelled cable on a stationary table at a time.
 
+See the [editable system diagram](../system_architecture.drawio) and
+[PNG preview](../system_architecture.drawio.png) for package/node and interface details.
+
 There are three independent boundaries:
 
 ```text
-webcam -> port_perception_pkg -> /workspace_waypoints ---+
-D435   -> cable_perception_pkg -> /cable_pose -----------+-> mission_pkg
+webcam -> cablebot_perception -> /workspace_waypoints ---+
+D435   -> cablebot_perception -> /cable_pose -----------+-> cablebot_mission
                                                           | /motion/move
                                                           v
-                                                    manipulation_pkg -> MoveIt -> UR
+                                                    cablebot_motion -> MoveIt -> UR
                                                           | /gripper_command
-                                                    gripper_control_pkg -> Teensy
+                                                    cablebot_gripper -> Teensy
 ```
 
-`mission_pkg` sequences the experiment. `manipulation_pkg/motion_controller` owns planning/execution and the held-connector collision proxy. This prototype uses direct motion/gripper endpoints to keep each test decoupled; `/manipulate_cable` remains a future complete-operation interface, and its old stub is not used here. `verification_pkg` is not involved because this experiment does not insert anything.
+`cablebot_mission` sequences the experiment. `cablebot_motion/motion_controller` owns planning/execution and the held-connector collision proxy. This prototype uses direct motion/gripper endpoints to keep each test decoupled; `/manipulate_cable` remains a reserved future interface; its old controller scaffold and the unused verification package were removed. This experiment does not insert anything.
+
+## Package migration (2026-10-24)
+
+The workspace now has six packages: `cablebot_interfaces`, `cablebot_perception`,
+`cablebot_mission`, `cablebot_motion`, `cablebot_gripper` and `cablebot_bringup`.
+Both perception nodes share a package but remain independent processes. Node
+names, topics, service/action names and YAML parameter sections are unchanged.
+The webcam shortcut now uses upstream V4L2, matching integrated bringup; the old
+`-p device:=...` spelling is translated to `video_device:=...`. Other forwarded
+parameters must be V4L2 parameters; the removed OpenCV driver's `frame` parameter
+is not supported. Stop the integrated webcam before starting the standalone one.
+
+For an existing checkout, move generated `build/`, `install/` and `log/` outside
+this workspace, open a clean Humble terminal and rebuild. Do not source the old
+overlay during this build. This prevents obsolete package indexes from shadowing
+the new layout. Local node-parameter YAML files remain compatible.
+
+D435 port identification is planned in `cablebot_perception/port_detector.py`;
+it is not implemented or consumed by the current mission. The old full
+manipulation/UI/verification/static-frame nodes and empty deployment packages
+were removed. Fixed camera/fixture TF still requires measured registration;
+use upstream TF publishers or the robot model rather than placeholder transforms.
 
 ## 1. Build and environment
 
@@ -43,9 +68,8 @@ uses librealsense; do not run a second acquisition process on either camera.
 ```bash
 source scripts/env.sh
 ros2 launch cablebot_bringup pickup.launch.py webcam_device:=/dev/video0
-# Equivalent shortcuts (additional launch arguments are forwarded):
-# scripts/cablebot.sh pickup
-# WEBCAM_DEV=/dev/video2 scripts/setupSimWithCameras.sh
+# Equivalent CLI (additional launch arguments are forwarded):
+# scripts/cablebot.sh pickup webcam_device:=/dev/video0
 ```
 
 ### Connect the physical UR5e (initially plan-only)
@@ -478,7 +502,7 @@ scripts/cablebot.sh mission \
 
 ```bash
 source scripts/env.sh
-ros2 run mission_pkg mission_controller --ros-args \
+ros2 run cablebot_mission mission_controller --ros-args \
   -p pickup_orientation_calibrated:=true \
   -p tcp_z_offset:=0.02 -p pregrasp_height:=0.06 \
   -p open_width:=0.04 -p closed_width:=0.0 \
@@ -489,13 +513,18 @@ Run `scripts/cablebot.sh next` once per stage. Inspect each pose and outcome. Th
 
 The mission freezes the accepted workspace target pair and grasp for the current trial. Keep the table, cable and fixture stationary between manually stepped stages; reset/re-observe if they move. Current transfer monitoring checks command results and initial grip evidence; continuous grip-loss/tension monitoring is a later addition.
 
-## 8. GNOME terminal shortcuts
+## 8. Independent testing terminals
 
-From the repository root, open the three mock testing terminals:
+From the repository root, run these commands in separate terminals:
 
 ```bash
-scripts/open_debug_terminals.sh
+scripts/cablebot.sh mock    # terminal 1: synthetic backend and mission
+scripts/cablebot.sh status  # terminal 2: observe mission state
+scripts/cablebot.sh next    # terminal 3: manually request one stage
 ```
+
+Repeat `next` only after inspecting each stage result. Use `stop` and `reset`
+through the same CLI as described above.
 
 To open independent real-camera tests:
 
@@ -510,13 +539,14 @@ gnome-terminal --working-directory="$PWD" --title='Depth labels' -- \
   bash -c 'scripts/cablebot.sh depth; exec bash'
 ```
 
-Replace the workspace command with its calibrated invocation when testing real waypoints. These scripts do not automatically start robot motion or submit a mission goal.
+Replace the workspace command with its calibrated invocation when testing real waypoints. These camera commands do not automatically start robot motion or submit a mission goal.
 
 ## 9. Automated checks
 
 ```bash
 source scripts/env.sh
 /usr/bin/python3 tests/test_pickup_units.py
+/usr/bin/python3 tests/test_cli_routing.py  # fake CLI routing; no hardware
 /usr/bin/python3 tests/test_bringup_config.py  # Humble configuration only; no nodes
 /usr/bin/python3 tests/test_mock_mission.py
 /usr/bin/python3 tests/test_gripper_serial.py
@@ -529,10 +559,10 @@ Unit tests cover stage progression, marker localisation, table projection, RGB-D
 For black objects on a light table, select `detection_mode: black` in the
 `port_locator` and `cable_pose_estimator` node sections of your local bringup YAML.
 This is dark foreground segmentation, not learned connector/port recognition.
-Keep cable and fixture in separate, fixed image regions. Each ROI is normalized
-`[left, top, width, height]` in that camera's image; configure the webcam and D435
-independently. Zero-sized ROIs intentionally disable detection. Example layout
-only (cable on left and fixture on right of webcam, D435 framing cable alone):
+Both cameras search the entire image: cables may be anywhere. The webcam
+classifies elongated dark components as cable candidates and compact filled
+rectangles as fixture candidates, using rotated bounding rectangles. There are
+no separate cable/fixture regions. Example local settings:
 
 ```yaml
 port_locator:
@@ -540,28 +570,32 @@ port_locator:
     detection_mode: black
     black_max_value: 65
     min_area: 100.0
-    cable_roi: [0.0, 0.0, 0.48, 1.0]
-    fixture_roi: [0.52, 0.0, 0.48, 1.0]
+    cable_min_aspect: 4.0
+    fixture_max_aspect: 2.0
+    fixture_min_fill: 0.7
 cable_pose_estimator:
   ros__parameters:
     detection_mode: black
     black_max_value: 65
     min_area: 100.0
-    cable_roi: [0.0, 0.0, 1.0, 1.0]
 ```
 
-Merge these settings into the existing node sections; retain other parameters.
-Restart bringup after editing. View `/webcam/debug_image` and `/depth/debug_image`
-to inspect region boxes/contours. The HSV value threshold `black_max_value` ranges
-from 0 to 255; increase it if black surfaces appear grey, decrease it if shadows
-are selected. Multiple qualifying components, clipped objects and overlapping
-webcam regions are rejected instead of selecting the largest dark patch. ROI
-labels define cable/fixture identity; swapping objects swaps their interpretation.
-Reflections, shadows, touching objects and black table backgrounds can defeat
-this simple method. Webcam projection still needs measured table calibration.
+Merge into existing node sections and remove old `cable_roi` / `fixture_roi`
+settings. Restart bringup. View `/webcam/debug_image` for labelled candidate
+contours and `/depth/debug_image` for depth observations. Increase
+`black_max_value` (0–255) for grey-looking black surfaces; decrease it to exclude
+shadows. Webcam shape thresholds control long/short side ratio and fixture
+contour area divided by rotated rectangle area. D435 uses ratios 4.0/2.0 and
+fixture fill 0.7. Exactly one cable and one fixture, with no unknown components,
+are required for webcam waypoints; D435 requires exactly one cable and no unknown
+components. Multiple cables are deliberately ambiguous. Clipped objects are
+excluded. Touching cable/box components, curled cables, shadows and other dark
+objects can defeat shape classification; this heuristic does not reliably
+separate touching objects. Webcam projection still needs measured table
+calibration; a box top above the table introduces parallax.
 
 D435 black mode publishes `connector_type: unknown`, with unresolved orientation
-and a heuristic confidence of 0.5, only when a single component has valid depth at
+and a heuristic confidence of 0.5, only when a single cable-shaped component has valid depth at
 its centroid. The point is an observed dark-component centre, not a validated
 connector grasp pose. The mission rejects unknown connector types; do not use
 these observations for autonomous pickup. Actual USB-A/RJ45 identification and

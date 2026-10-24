@@ -1,0 +1,6 @@
+# High-level Teensy command: OPEN, CLOSE or HOME. STOP uses /gripper/stop.
+# Success means MCU command completion, not measured position or confirmed grasp.
+string command
+---
+bool success
+string reason

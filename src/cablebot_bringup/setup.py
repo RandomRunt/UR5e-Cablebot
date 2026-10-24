@@ -9,6 +9,6 @@ setup(
                 ('share/cablebot_bringup/config', glob('config/*.yaml') + glob('config/*.md') + glob('config/*.rviz'))],
     install_requires=['setuptools'], zip_safe=True,
     maintainer='Cablebot team', maintainer_email='cablebot@example.com',
-    description='Cablebot architecture scaffold', license='MIT',
+    description='Cablebot launch, configuration, recording and mock integration.', license='MIT',
     entry_points={'console_scripts': ['mock_backend = cablebot_bringup.mock_backend:main']},
 )

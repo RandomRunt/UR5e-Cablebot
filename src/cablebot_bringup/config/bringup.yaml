@@ -67,3 +67,5 @@ gripper_controller:
     baud_rate: 115200
     max_width: 0.05
     timeout: 3.0
+    command_enabled: false  # High-level OPEN/CLOSE/HOME bench service
+    telemetry_timeout: 1.0

@@ -1,0 +1,68 @@
+"""Exercise serial framing and unsolicited telemetry without ROS or hardware."""
+import json
+import os
+from pathlib import Path
+import sys
+import threading
+import time
+import tty
+import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/cablebot_gripper'))
+from cablebot_gripper.serial_transport import SerialTransport
+
+
+class TransportTest(unittest.TestCase):
+    def setUp(self):
+        self.master, self.slave = os.openpty()
+        tty.setraw(self.slave)
+        os.set_blocking(self.slave, False)
+        self.telemetry = []
+        self.transport = SerialTransport(self.slave, self.telemetry.append)
+
+    def tearDown(self):
+        self.transport.close()
+        os.close(self.master)
+        os.close(self.slave)
+
+    def wait_for(self, predicate):
+        end = time.monotonic() + 1
+        while not predicate() and time.monotonic() < end:
+            time.sleep(0.005)
+        self.assertTrue(predicate())
+
+    def test_idle_telemetry_split_frames_and_interleaved_reply(self):
+        os.write(self.master, b'not json\n[]\n{"event":"tele')
+        os.write(self.master, b'metry","current_a":0.2}\n')
+        self.wait_for(lambda: len(self.telemetry) == 1)
+        def device():
+            command = json.loads(os.read(self.master, 4096))
+            # ACK for another ID and same-ID telemetry must not finish the command.
+            packets = [dict(id=command['id']+1, ok=True),
+                       dict(event='telemetry', id=command['id'], current_a=0.3),
+                       dict(id=command['id'], ok=True, completed=True)]
+            os.write(self.master, ''.join(json.dumps(p)+'\n' for p in packets).encode())
+        worker = threading.Thread(target=device); worker.start()
+        reply = self.transport.request(dict(cmd='OPEN'), 1)
+        worker.join()
+        self.assertTrue(reply['completed'])
+        self.assertEqual(len(self.telemetry), 2)
+
+    def test_timeout_cancel_and_stop_id(self):
+        with self.assertRaisesRegex(RuntimeError, 'timeout'):
+            self.transport.request(dict(cmd='HOME'), 0.03)
+        os.read(self.master, 4096)
+        with self.assertRaises(InterruptedError):
+            self.transport.request(dict(cmd='CLOSE'), 1, canceled=lambda: True)
+        os.read(self.master, 4096)
+        self.transport.stop()
+        self.assertEqual(json.loads(os.read(self.master, 4096)), dict(cmd='STOP', id=0))
+
+    def test_overflow_is_reported_to_transaction(self):
+        os.write(self.master, b'x'*9000)
+        self.wait_for(lambda: self.transport.error is not None)
+        with self.assertRaisesRegex(RuntimeError, 'overflow'):
+            self.transport.request(dict(cmd='OPEN'), 0.1)
+
+
+if __name__ == '__main__':
+    unittest.main()

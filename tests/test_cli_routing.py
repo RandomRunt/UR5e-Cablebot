@@ -1,0 +1,72 @@
+"""Check CLI argument forwarding with a fake ros2 executable; starts no ROS nodes."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class CliRouting(unittest.TestCase):
+    def route(self, *args):
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory) / 'ros2'
+            fake.write_text('#!/bin/bash\nprintf "%s\\0" "$@"\n')
+            fake.chmod(0o755)
+            environment = dict(os.environ, PATH=directory + ':' + os.environ['PATH'],
+                               CABLEBOT_ROOT=str(ROOT))
+            # Bypass environment sourcing only: exercise the real dispatch script.
+            command = 'source() { :; }; export -f source; exec bash scripts/cablebot.sh "$@"'
+            result = subprocess.run(['bash', '-c', command, 'routing-test', *args],
+                                    cwd=ROOT, env=environment, check=True, capture_output=True)
+            return result.stdout.decode().rstrip('\0').split('\0')
+
+    def test_webcam_legacy_device_and_forwarding(self):
+        args = self.route('webcam', '-p', 'device:=/dev/video-test',
+                          '-p', 'image_size:=[800,600]')
+        self.assertEqual(args[:3], ['run', 'v4l2_camera', 'v4l2_camera_node'])
+        self.assertIn('__ns:=/webcam', args)
+        self.assertEqual(args[-4:], ['-p', 'video_device:=/dev/video-test',
+                                    '-p', 'image_size:=[800,600]'])
+
+    def test_renamed_nodes(self):
+        for command, package, executable in [
+                ('workspace', 'cablebot_perception', 'port_locator'),
+                ('depth', 'cablebot_perception', 'cable_pose_estimator'),
+                ('gripper-mock', 'cablebot_gripper', 'gripper_controller'),
+                ('gripper-serial', 'cablebot_gripper', 'gripper_controller')]:
+            with self.subTest(command=command):
+                args = self.route(command, '-p', 'timeout:=2.0')
+                self.assertEqual(args[:3], ['run', package, executable])
+                self.assertEqual(args[-2:], ['-p', 'timeout:=2.0'])
+
+    def test_launch_shortcuts(self):
+        for command, filename in [('pickup', 'pickup'), ('capture', 'capture'),
+                                  ('mock', 'mock_mission'), ('motion', 'motion'),
+                                  ('mission', 'mission')]:
+            with self.subTest(command=command):
+                args = self.route(command, 'launch_rviz:=false')
+                self.assertEqual(args[:3], ['launch', 'cablebot_bringup', filename + '.launch.py'])
+                self.assertEqual(args[-1], 'launch_rviz:=false')
+        self.assertIn('mock:=false', self.route('mission'))
+
+    def test_high_level_gripper_commands(self):
+        for command in ('open', 'close', 'home'):
+            args = self.route('gripper-' + command)
+            self.assertEqual(args[:4], ['service', 'call', '/gripper/control',
+                                       'cablebot_interfaces/srv/GripperControl'])
+            self.assertEqual(args[-1], '{command: ' + command.upper() + '}')
+        self.assertEqual(self.route('gripper-stop')[2], '/gripper/stop')
+        self.assertEqual(self.route('gripper-rearm')[2], '/gripper/rearm')
+        self.assertEqual(self.route('gripper-telemetry'), ['topic', 'echo', '/gripper/telemetry'])
+
+    def test_plan_keeps_execution_disabled(self):
+        args = self.route('plan', '0.4', '0.1', '0.35')
+        self.assertEqual(args[:3], ['service', 'call', '/motion/move'])
+        self.assertIn('execute: false', args[-1])
+        self.assertIn('cartesian: false', args[-1])
+
+
+if __name__ == '__main__':
+    unittest.main()

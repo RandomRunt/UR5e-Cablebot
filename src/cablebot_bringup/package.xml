@@ -1,22 +1,16 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>cablebot_bringup</name><version>0.0.0</version>
-  <description>Cablebot cablebot_bringup architecture scaffold.</description>
+  <description>Cablebot launch, configuration, recording and mock integration.</description>
   <maintainer email="cablebot@example.com">Cablebot team</maintainer>
   <license>MIT</license>
   <buildtool_depend>ament_python</buildtool_depend>
   <depend>launch</depend>
   <depend>launch_ros</depend>
-  <depend>webcam_pkg</depend>
-  <depend>depth_camera_pkg</depend>
-  <depend>port_perception_pkg</depend>
-  <depend>cable_perception_pkg</depend>
-  <depend>static_frames_pkg</depend>
-  <depend>ui_pkg</depend>
-  <depend>mission_pkg</depend>
-  <depend>manipulation_pkg</depend>
-  <depend>verification_pkg</depend>
-  <depend>gripper_control_pkg</depend>
+  <depend>cablebot_perception</depend>
+  <depend>cablebot_mission</depend>
+  <depend>cablebot_motion</depend>
+  <depend>cablebot_gripper</depend>
   <depend>rclpy</depend>
   <depend>std_srvs</depend>
   <depend>cablebot_interfaces</depend>

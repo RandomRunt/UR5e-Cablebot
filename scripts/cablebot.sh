@@ -13,16 +13,33 @@ case "$command_name" in
   next|reset|stop) exec ros2 service call "/mission/$command_name" std_srvs/srv/Trigger '{}' ;;
   run) exec ros2 action send_goal /execute_task cablebot_interfaces/action/ExecuteTask '{cable_ids: [], port_ids: []}' --feedback ;;
   status) exec ros2 topic echo /task_status ;;
-  gripper-mock) exec ros2 run gripper_control_pkg gripper_controller --ros-args -p mode:=mock "$@" ;;
-  gripper-serial) exec ros2 run gripper_control_pkg gripper_controller --ros-args -p mode:=serial "$@" ;;
+  gripper-mock) exec ros2 run cablebot_gripper gripper_controller --ros-args -p mode:=mock "$@" ;;
+  gripper-serial) exec ros2 run cablebot_gripper gripper_controller --ros-args -p mode:=serial "$@" ;;
+  gripper-open|gripper-close|gripper-home)
+    gripper_command="${command_name#gripper-}"
+    exec ros2 service call /gripper/control cablebot_interfaces/srv/GripperControl "{command: ${gripper_command^^}}" ;;
+  gripper-stop|gripper-rearm)
+    exec ros2 service call "/gripper/${command_name#gripper-}" std_srvs/srv/Trigger '{}' ;;
+  gripper-telemetry) exec ros2 topic echo /gripper/telemetry ;;
   grip)
     width="${1:?Usage: cablebot.sh grip WIDTH_METRES [EFFORT]}"
     effort="${2:-10.0}"
     [[ "$width" =~ ^[0-9]+([.][0-9]+)?$ && "$effort" =~ ^[0-9]+([.][0-9]+)?$ ]] || exit 2
     exec ros2 action send_goal /gripper_command control_msgs/action/GripperCommand "{command: {position: $width, max_effort: $effort}}" --feedback ;;
-  webcam) exec ros2 run webcam_pkg webcam --ros-args "$@" ;;
-  workspace) exec ros2 run port_perception_pkg port_locator --ros-args "$@" ;;
-  depth) exec ros2 run cable_perception_pkg cable_pose_estimator --ros-args "$@" ;;
+  webcam)
+    # Preserve the old standalone -p device:=... spelling for existing commands.
+    webcam_args=()
+    for arg in "$@"; do
+      case "$arg" in
+        device:=*) webcam_args+=("video_device:=${arg#device:=}") ;;
+        *) webcam_args+=("$arg") ;;
+      esac
+    done
+    exec ros2 run v4l2_camera v4l2_camera_node --ros-args \
+      -r __ns:=/webcam -r __node:=webcam -p output_encoding:=rgb8 \
+      -p 'image_size:=[640,480]' "${webcam_args[@]}" ;;
+  workspace) exec ros2 run cablebot_perception port_locator --ros-args "$@" ;;
+  depth) exec ros2 run cablebot_perception cable_pose_estimator --ros-args "$@" ;;
   realsense) exec ros2 launch realsense2_camera rs_launch.py align_depth.enable:=true "$@" ;;
   motion) exec ros2 launch cablebot_bringup motion.launch.py "$@" ;;
   plan|move|linear)
@@ -40,8 +57,11 @@ Usage: scripts/cablebot.sh COMMAND [args]
   record [OUTPUT_DIRECTORY] [rosbag options]     # Ctrl-C finalises the bag
   pickup [launch arguments]                     # UR5e (fake default) + cameras + mission
   mock | mission | next | run | reset | stop | status
-  webcam | workspace | realsense | depth           # ROS arguments forwarded
+  webcam [-p device:=/dev/video0]                 # V4L2; ROS arguments forwarded
+  workspace | realsense | depth                   # ROS arguments forwarded
   gripper-mock | gripper-serial | grip WIDTH [EFFORT]
+  gripper-open | gripper-close | gripper-home      # high-level Teensy commands
+  gripper-stop | gripper-rearm | gripper-telemetry
   motion urdf:=... srdf:=... kinematics:=...       # plan-only by default
   plan X Y Z | move X Y Z | linear X Y Z | motion-stop
 See docs/PICKUP_TESTING.md for setup, stage order and hardware prerequisites.

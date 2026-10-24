@@ -9,6 +9,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/ConnectorDetection.msg"
   "msg/PortDetection.msg"
   "msg/GripperState.msg"
+  "msg/GripperTelemetry.msg"
+  "srv/GripperControl.srv"
   "action/ExecuteTask.action"
   "action/ManipulateCable.action"
   "srv/VerifyConnection.srv"

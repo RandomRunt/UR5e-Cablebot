@@ -18,8 +18,8 @@ def start(context):
     config = LaunchConfiguration('pickup_config').perform(context)
     common = [config] if config else []
     return [
-        Node(package='port_perception_pkg', executable='port_locator', output='screen',
+        Node(package='cablebot_perception', executable='port_locator', output='screen',
              parameters=common + [{'calibration_file': LaunchConfiguration('webcam_calibration')}]),
-        Node(package='cable_perception_pkg', executable='cable_pose_estimator', output='screen',
+        Node(package='cablebot_perception', executable='cable_pose_estimator', output='screen',
              parameters=common),
     ]

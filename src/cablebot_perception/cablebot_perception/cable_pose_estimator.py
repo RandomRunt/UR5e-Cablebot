@@ -1,0 +1,91 @@
+"""Synchronised D435 marker detection; optional port detector remains extensible."""
+import cv2
+import numpy as np
+import message_filters
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from cv_bridge import CvBridge
+from sensor_msgs.msg import Image, CameraInfo
+from cablebot_interfaces.msg import ConnectorDetection, PortDetection
+from .connector_detector import detect_connector, detect_black_object
+from .black_detection import draw_roi
+
+class CablePoseEstimator(Node):
+    def __init__(self):
+        super().__init__('cable_pose_estimator')
+        defaults = dict(rgb_topic='/camera/camera/color/image_raw',
+                        depth_topic='/camera/camera/aligned_depth_to_color/image_raw',
+                        camera_info_topic='/camera/camera/color/camera_info',
+                        enable_port_detection=False, min_depth=0.2, max_depth=1.5,
+                        detection_mode='markers', black_max_value=65, min_area=100.0)
+        for key, value in defaults.items(): self.declare_parameter(key, value)
+        if self.get_parameter('detection_mode').value not in ('markers', 'black'):
+            raise ValueError('detection_mode must be markers or black')
+        self.bridge = CvBridge()
+        self.info = None
+        self.create_subscription(CameraInfo, self.get_parameter('camera_info_topic').value,
+                                 self.on_info, qos_profile_sensor_data)
+        self.rgb = message_filters.Subscriber(self, Image, self.get_parameter('rgb_topic').value,
+                                              qos_profile=qos_profile_sensor_data)
+        self.depth = message_filters.Subscriber(self, Image, self.get_parameter('depth_topic').value,
+                                                qos_profile=qos_profile_sensor_data)
+        self.sync = message_filters.ApproximateTimeSynchronizer([self.rgb, self.depth], 10, 0.05)
+        self.sync.registerCallback(self.on_frames)
+        self.pub = self.create_publisher(ConnectorDetection, '/cable_pose', 10)
+        self.port_pub = self.create_publisher(PortDetection, '/port_pose', 10)
+        self.debug = self.create_publisher(Image, '/depth/debug_image', 10)
+        if self.get_parameter('enable_port_detection').value:
+            raise RuntimeError('Port detector is not implemented; leave enable_port_detection=false')
+
+    def on_info(self, msg):
+        self.info = msg
+
+    def on_frames(self, rgb, depth):
+        if self.info is None:
+            return
+        image = self.bridge.imgmsg_to_cv2(rgb, 'bgr8')
+        values = self.bridge.imgmsg_to_cv2(depth, 'passthrough')
+        if depth.encoding == '16UC1': values = values.astype(float)*0.001
+        elif depth.encoding != '32FC1': return
+        if image.shape[:2] != values.shape or self.info.width != image.shape[1] or self.info.height != image.shape[0]:
+            return
+        # Aligned depth must use the colour optical frame/intrinsics.
+        if self.info.header.frame_id != rgb.header.frame_id or depth.header.frame_id != rgb.header.frame_id:
+            return
+        k = self.info.k
+        mode = self.get_parameter('detection_mode').value
+        if mode == 'black':
+            roi = [0.0, 0.0, 1.0, 1.0]
+            found = detect_black_object(image, values, (k[0],k[4],k[2],k[5]), roi,
+                                        self.get_parameter('black_max_value').value,
+                                        self.get_parameter('min_area').value, cable_only=True)
+            draw_roi(image, roi, 'full image: cable shape (type unknown)')
+        else:
+            found = detect_connector(image, values, (k[0],k[4],k[2],k[5]))
+        if found and self.get_parameter('min_depth').value <= found['xyz'][2] <= self.get_parameter('max_depth').value:
+            out = ConnectorDetection()
+            out.header = rgb.header
+            out.connector_id = 'cable_1'
+            out.connector_type = found['kind']
+            out.confidence = 0.5 if mode == 'black' else 1.0
+            out.orientation_resolved = False  # Fixed pickup policy, not estimated mating roll.
+            for pose in (out.connector_pose, out.grasp_pose):
+                pose.position.x, pose.position.y, pose.position.z = found['xyz']
+                pose.orientation.w = 1.0
+            self.pub.publish(out)
+            cv2.circle(image, found['pixel'], 8, (0,255,0), 2)
+            cv2.putText(image, found['kind'], found['pixel'], cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0,255,0), 2)
+        debug = self.bridge.cv2_to_imgmsg(image, 'bgr8'); debug.header = rgb.header
+        self.debug.publish(debug)
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = CablePoseEstimator()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok(): rclpy.shutdown()

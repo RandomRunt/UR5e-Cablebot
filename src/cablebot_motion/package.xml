@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>cablebot_motion</name><version>0.0.0</version>
+  <description>MoveIt motion endpoint with execution and collision-scene gates.</description>
+  <maintainer email="cablebot@example.com">Cablebot team</maintainer>
+  <license>MIT</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>cablebot_interfaces</depend>
+  <depend>geometry_msgs</depend>
+  <depend>moveit_ros_planning_interface</depend>
+  <depend>std_srvs</depend>
+  <depend>shape_msgs</depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

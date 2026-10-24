@@ -17,7 +17,7 @@ def generate_launch_description():
 
 def start(context):
     config = LaunchConfiguration('pickup_config').perform(context)
-    return [Node(package='gripper_control_pkg', executable='gripper_controller', output='screen',
+    return [Node(package='cablebot_gripper', executable='gripper_controller', output='screen',
                  parameters=([config] if config else []) + [{
                      'mode': LaunchConfiguration('gripper_mode'),
                      'serial_device': LaunchConfiguration('gripper_serial'),

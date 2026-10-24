@@ -1,6 +1,6 @@
 # Cablebot repository guidance and progress
 
-Last reviewed: 2026-10-20. This file applies to the whole repository.
+Last reviewed: 2026-10-24. This file applies to the whole repository.
 
 ## Working agreement
 
@@ -12,11 +12,22 @@ Last reviewed: 2026-10-20. This file applies to the whole repository.
 - After meaningful implementation work, update the status table and append a dated progress entry here. Record what changed, checks actually run, their outcomes, and remaining limitations. Do not mark work verified merely because code or a test exists.
 - Keep usage instructions in `docs/PICKUP_TESTING.md` aligned with changed commands. The README contains broader design proposals; those are not all implemented.
 
+## Package layout
+
+Six active packages: `cablebot_interfaces`, `cablebot_perception`,
+`cablebot_mission`, `cablebot_motion`, `cablebot_gripper`, `cablebot_bringup`.
+Perception contains independent webcam waypoint and D435 RGB-D nodes. Node names,
+topics and YAML sections remain unchanged. Acquisition uses upstream V4L2 and
+RealSense. Removed camera/UI/static-TF/verification/model/config scaffolds and
+unfinished full manipulation controller must not be treated as implemented.
+The editable `system_architecture.drawio` and matching PNG show the current architecture;
+`docs/ORIGINAL_DESIGN.md` remains a historical proposal.
+
 ## Current implemented scope
 
 The current mission picks up one labelled connector from a stationary table and
 carries it to a fixture staging waypoint. Its eight steps, defined in
-`src/mission_pkg/mission_pkg/sequence.py`, are:
+`src/cablebot_mission/cablebot_mission/sequence.py`, are:
 
 `observe_workspace -> move_cable -> observe_depth -> open_gripper -> approach -> close_gripper -> lift -> move_fixture`
 
@@ -27,20 +38,18 @@ return home and repeated cable handling are not implemented in this sequence.
 
 | Area | Source | Current state |
 | --- | --- | --- |
-| Mission sequencing | `src/mission_pkg/` | Eight-stage pickup/transfer sequence, manual stepping and task action; failed stages require reset. Physical operation remains unverified. |
+| Mission sequencing | `src/cablebot_mission/` | Eight-stage pickup/transfer sequence, manual stepping and task action; failed stages require reset. Physical operation remains unverified. |
 | Observation recording | `capture.launch.py`, `scripts/record_session.sh` | Camera/perception/mission capture with configured fake/real robot mode, execution disabled and SQLite rosbag topic selection. Synthetic status/static-TF bag check and short physical LifeCam/D435 colour/aligned-depth recording passed; sustained acquisition and calibrated perception remain unverified. |
+| Architecture diagram | `system_architecture.drawio`, matching `.drawio.png` | Six packages with circular node symbols, implemented interfaces and upstream/hardware boundaries; planned D435 port identification explicitly marked. XML/embedded preview consistency and visual layout checked; not runtime/hardware validation. |
 | Mock backend | `src/cablebot_bringup/` | Synthetic observations and motion endpoints for isolated mission debugging. |
-| Webcam | `src/webcam_pkg/`, `src/port_perception_pkg/` | V4L2 driver launch plus standalone OpenCV publisher, marker localisation, optional black-object segmentation in separate ROIs and calibrated table-plane projection; detector accepts sensor-data QoS. Live V4L2 capture remains unverified. |
-| RGB-D pickup perception | `src/cable_perception_pkg/` | Marker-based USB-A/RJ45 classification and depth deprojection; optional black-object depth observation reports unknown type and is rejected by the mission. Visual port detection remains unimplemented. |
+| Webcam | `src/cablebot_perception/`, upstream `v4l2_camera` | Integrated and standalone acquisition now use V4L2; independent webcam node handles marker/black-shape scene localisation and calibrated staging waypoints. Legacy standalone `device` argument is translated. Physical acquisition was not rerun for the refactor. |
+| RGB-D pickup perception | `src/cablebot_perception/` | Marker-based USB-A/RJ45 classification and depth deprojection; optional full-image cable-shape depth observation reports unknown type and is rejected by the mission. Visual port detection remains unimplemented. |
 | Camera calibration | `scripts/calibrate_webcam.py` | Interactive four-point table calibration helper. Measured deployment calibration still required. |
-| MoveIt motion | `src/manipulation_pkg/src/motion_controller.cpp` | Independent motion endpoint, planning/execution controls, stop/rearm and held-object geometry support. Real paths and scene require validation. |
-| Full manipulation action | `src/manipulation_pkg/src/manipulation_controller.cpp`, `include/manipulation_pkg/task_modules.hpp` | Architecture scaffold with unfinished task modules; separate from the implemented motion endpoint. |
-| Gripper host | `src/gripper_control_pkg/` | Mock and Teensy serial modes; pseudo-terminal test exists for host protocol behaviour. |
+| MoveIt motion | `src/cablebot_motion/src/motion_controller.cpp` | Independent motion endpoint, planning/execution controls, stop/rearm and held-object geometry support. Real paths and scene require validation. |
+| Gripper host | `src/cablebot_gripper/` | Mock and Teensy serial modes; pseudo-terminal test exists for host protocol behaviour. |
 | Teensy firmware | `firmware/teensy_gripper/teensy_gripper.ino` | Protocol skeleton; motor control, measured feedback and MCU motion/timeout handling remain incomplete. |
-| UR5e simulation | `src/cablebot_bringup/launch/pickup.launch.py`, `robot_sim.launch.py`, `scripts/setupSimWithCameras.sh` | Modular mission/camera/perception/gripper bringup with fake-default UR5e and explicit real mode requiring IP/calibration, shared MoveIt models and camera-enabled RViz. Real-mode launch construction passed; physical connection remains unverified. Headless MoveIt planning and default execution rejection passed; RViz launch-argument isolation checked. Camera capture, GUI rendering and trajectory execution remain unverified. |
-| Robot/deployment configuration | `src/cablebot_description/`, `src/cablebot_moveit_config/`, `src/cablebot_bringup/config/` | Central `config/bringup.yaml` for devices, launch options and node parameters; deployment scaffolds/examples. Measured TCP, camera/fixture registration, collision geometry and controller configuration still required. |
-| Other architecture packages | `src/ui_pkg/`, `src/static_frames_pkg/`, `src/depth_camera_pkg/` | Stubs/adapters; not complete UI, calibrated TF deployment or a replacement RealSense driver. |
-| Seating verification | `src/verification_pkg/` | Stub reports verification unimplemented; no validated seating detection. |
+| UR5e simulation | `src/cablebot_bringup/launch/pickup.launch.py`, `robot_sim.launch.py`, `scripts/cablebot.sh pickup` | Modular mission/camera/perception/gripper bringup with fake-default UR5e and explicit real mode requiring IP/calibration, shared MoveIt models and camera-enabled RViz. Real-mode launch construction passed; physical connection remains unverified. Headless MoveIt planning and default execution rejection passed; RViz launch-argument isolation checked. Camera capture, GUI rendering and trajectory execution remain unverified. |
+| Robot/deployment configuration | `src/cablebot_bringup/config/` | Central bringup YAML and deployment examples; empty description/MoveIt packages removed. Add measured tool/mount model in a populated description package when available. Measured TCP, camera/fixture registration, collision geometry and controller validation remain required. |
 
 ## Build and validation
 
@@ -57,6 +66,8 @@ Use checks appropriate to the changed component:
 ```bash
 # Algorithm/state tests; requires OpenCV and NumPy.
 /usr/bin/python3 tests/test_pickup_units.py
+# CLI dispatch regression; fake ros2 executable, no hardware.
+/usr/bin/python3 tests/test_cli_routing.py
 # ROS mock integration; starts mock nodes in DDS domain 87.
 /usr/bin/python3 tests/test_mock_mission.py
 # Serial host integration; pseudo-terminal in DDS domain 88, no Teensy.
@@ -78,7 +89,8 @@ camera availability or working Teensy motor firmware. Record hardware testing se
 - Exercise Humble fake-hardware simulation, MoveIt trajectory execution and both real camera streams end to end.
 - Validate real pickup and transfer incrementally using the testing guide.
 - Implement insertion/contact monitoring and seating verification before extending mission completion beyond staging.
-- Finish the full manipulation action and remaining architecture stubs as required by the actual deployment scope.
+- Extend the implemented mission/motion endpoints as needed; removed UI, verification and full manipulation scaffolds are not working features.
+
 
 ## Progress log
 
@@ -168,3 +180,47 @@ camera availability or working Teensy motor firmware. Record hardware testing se
 - D435 black mode deprojects one dark foreground component only with valid centroid depth, reports unknown connector type, unresolved orientation and heuristic confidence. Existing mission type checks reject it; this is not validated connector recognition or safe grasp estimation.
 - User confirmed light table/separate areas. Enabled black mode in ignored local bringup config with provisional cable-left/fixture-right webcam regions and full D435 cable ROI; actual image layout and threshold still need checking. Added tuning/limitations and debug topic instructions to testing guide.
 - Eight algorithm tests passed, including dark region separation, unknown typing/deprojection, ambiguity, clipping, missing ROI and invalid depth. Both perception packages rebuilt successfully; whitespace check passed. No live black-object trial, calibration accuracy or physical pickup validated.
+
+
+### 2026-10-20 — Full-image cable / box shape observation
+
+- Replaced webcam cable/fixture regions with full-image rotated-rectangle shape classification: elongated components are cable candidates, compact filled components are fixture candidates. Unknown shapes or multiple candidates block waypoint selection. Added tunable webcam aspect/fill thresholds and candidate debug labels.
+- D435 black mode searches the full image for a single cable-shaped component, ignoring compact fixture candidates and rejecting unknown shapes or multiple cables. Connector type remains unknown, so the mission still rejects autonomous pickup. Marker mode and motion gates remain unchanged.
+- Updated ignored local bringup configuration to remove fixed regions, and aligned the testing guide. Ten algorithm tests passed, including rotated cables, swapped positions, duplicate cable rejection, ambiguous shapes, clipping and depth checks. Both perception packages rebuilt successfully under Humble; whitespace check passed.
+- No live camera or physical motion validation performed. Curled cables, touching objects, shadows, elevated box parallax and actual thresholds remain limitations requiring observed-image evaluation.
+
+
+### 2026-10-24 — Consolidate packages by subsystem
+
+- Reduced 14 packages to six. Combined webcam scene and RGB-D perception into `cablebot_perception`; renamed mission, motion and gripper packages to `cablebot_mission`, `cablebot_motion` and `cablebot_gripper`. Preserved existing full-image perception changes, node names, topics, parameter keys and motion gates.
+- Removed unused camera/static-TF/UI/verification/description/MoveIt-config scaffolds, historical stub launch and unfinished full manipulation controller. Reserved interface definitions remain available. Standardised webcam acquisition on V4L2; standalone shortcut translates legacy `-p device:=...`. Updated launch dependencies, CLI commands and tests.
+- Replaced the main README with current operation/package ownership; archived the broader proposal in `docs/ORIGINAL_DESIGN.md`, explicitly labelled the old diagram/generator historical, and updated the testing/config guides with migration instructions. No calibrated transforms or deployment geometry were fabricated.
+- Initial build encountered stale generated `stubs.launch.py` links. Backed up generated build/install/log output to `/tmp/cablebot-pre-refactor-_v13hgfs`, then clean-built all six packages successfully under Humble. Old generated outputs were not added to source changes.
+- Passed ten algorithm/state tests, four CLI-routing tests, three configuration tests, four real/fake/capture launch-construction tests, mock mission integration (manual/action/failure/cancel) and pseudo-terminal serial host integration. ROS launch/integration checks ran outside the sandbox for log/DDS access. Verified installed executables and five CLI launch shortcuts with `--show-args`; Python compilation, shell syntax and whitespace checks passed.
+- No live camera acquisition, GUI, MoveIt trajectory execution, Teensy motor control or physical robot operation was tested. Port identification/insertion remain unimplemented, and physical calibration/collision/firmware limitations remain.
+
+
+### 2026-10-24 — Remove redundant script entrypoints
+
+- Removed `scripts/setupSimWithCameras.sh` and `scripts/open_debug_terminals.sh`; use `scripts/cablebot.sh pickup webcam_device:=...` and separate `mock`, `status`, `next` terminals instead. Removed the obsolete root architecture generator while retaining the explicitly historical design document/diagram assets.
+- Updated README, testing commands and the simulation status source; retained distinct environment, recording/preflight, calibration and RViz-generation tools. Corrected the current mission sequence source path in this file.
+- Four CLI-routing checks, syntax checks for every remaining shell script, active-reference audit and `git diff --check` passed. No ROS nodes, camera acquisition, GUI or physical hardware were run; motion and recording behaviour were not changed.
+
+
+### 2026-10-24 — Refresh editable system architecture diagram
+
+- Replaced the old proposal diagram with the six-package ROS 2 layout and updated its matching PNG preview, including embedded editable draw.io XML. Shows upstream camera acquisition, both perception nodes, mission/operator endpoints, motion services, gripper action/state, MoveIt/UR/serial boundaries, TF requirements and explicit mock backend ownership.
+- Marked D435 port identification and reserved full-manipulation/verification interfaces unimplemented; documented staging-only completion and outstanding calibration/firmware limitations. Updated README/testing links and clarified that the archived proposal differs from the current diagram.
+- Checked labels against source/interface definitions; passed XML parsing, unique IDs, parent/edge references, six-package inventory, interface-label and embedded PNG/XML equality checks. Visually inspected the PNG and corrected header/text fit; `git diff --check` passed. No ROS nodes, camera/robot hardware or GUI draw.io application were run.
+
+
+### 2026-10-24 — Restore architecture diagram visual style
+
+- Restyled the current six-package draw.io diagram to match the previous visual conventions: green circular nodes inside purple package containers, yellow interface boxes and blue upstream boundaries. Moved node descriptions outside circles and rerouted connectors. Preserved current interfaces and explicit planned/mock limitations.
+- Updated matching PNG and embedded editable XML. Visually inspected layout; checked equal circle dimensions, package parents, six-package inventory, edge references and PNG/XML equality. `git diff --check` passed. Documentation-only change; no ROS nodes or hardware run.
+
+
+### 2026-10-24 — README at-home planning guide
+
+- Added a concise hardware-free fake-UR5e/MoveIt/RViz launch, CLI planning example and optional fake execution instructions to README. Explicitly disables cameras, perception, mission and gripper, preserves plan-only defaults, and distinguishes simulated scene assertions from physical validation and mock mission behaviour.
+- Checked documented options against existing launch/CLI definitions and shell-parsed README bash examples; `git diff --check` passed. Documentation only; no ROS nodes, GUI or hardware tests run.

@@ -22,9 +22,9 @@ class MockMission(unittest.TestCase):
     def setUpClass(cls):
         cls.logs=[]; cls.processes=[]
         for package, executable, args in [
-            ('mission_pkg','mission_controller',['--ros-args','-p','pickup_orientation_calibrated:=true']),
+            ('cablebot_mission','mission_controller',['--ros-args','-p','pickup_orientation_calibrated:=true']),
             ('cablebot_bringup','mock_backend',[]),
-            ('gripper_control_pkg','gripper_controller',['--ros-args','-p','mode:=mock'])]:
+            ('cablebot_gripper','gripper_controller',['--ros-args','-p','mode:=mock'])]:
             log=tempfile.TemporaryFile(mode='w+')
             cls.logs.append(log)
             cls.processes.append(subprocess.Popen(['ros2','run',package,executable,*args],
