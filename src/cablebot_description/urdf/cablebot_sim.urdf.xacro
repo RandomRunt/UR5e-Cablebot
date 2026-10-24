@@ -8,7 +8,7 @@
   <link name="table_link">
     <visual>
       <origin xyz="${' '.join(map(str, scene['table_visual']['xyz']))}" rpy="${' '.join(map(str, scene['table_visual']['rpy']))}"/>
-      <geometry><mesh filename="package://cablebot_description/meshes/table/Table.obj"/></geometry>
+      <geometry><mesh filename="package://cablebot_description/meshes/table/Table_camera_free.obj"/></geometry>
     </visual>
     <!-- Collision table is a WORLD object in MoveIt, not a robot self-collision link. -->
   </link>

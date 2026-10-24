@@ -120,7 +120,7 @@ scripts/cablebot.sh sim simulation_scene:=false
 
 The placeholder is disabled by default. The orange 80×80×120 mm box and 120 mm TCP offset are **unmeasured simulation placeholders**, not your actual gripper. Edit [end_effector_stub.xacro](src/cablebot_description/urdf/end_effector_stub.xacro) when your CAD, collision geometry and measured TCP are available. The stub does not animate its jaws or connect to Teensy.
 
-See [description setup and provenance](src/cablebot_description/README.md) for dimensions and file ownership. The table mesh and safety-box values come from [MTRN4231 Burger Bot](https://github.com/jacobRaw/MTRN4231_burger_bot/tree/main/src), pinned to commit `2978263ea83b0ee9cd9fb49e23a5c799b5f3a8c2`. The motion endpoint requires all five scene objects before planning; loading them does not enable execution or assert deployment readiness.
+The default table visual omits the reference depth camera, its cable and printed mount; the original OBJ is retained. See [description setup, mesh editing and provenance](src/cablebot_description/README.md) for dimensions and file ownership. The table mesh and safety-box values come from [MTRN4231 Burger Bot](https://github.com/jacobRaw/MTRN4231_burger_bot/tree/main/src), pinned to commit `2978263ea83b0ee9cd9fb49e23a5c799b5f3a8c2`. The motion endpoint requires all five scene objects before planning; loading them does not enable execution or assert deployment readiness.
 
 ## Gripper / Teensy bench testing
 

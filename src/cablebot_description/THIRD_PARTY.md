@@ -14,3 +14,13 @@ are transcribed from `setupCollisionObjects()` in
 `src/moveit_path_planner/src/moveit_path_planning_action.cpp`.
 Other simulation wiring and the optional end-effector stub are Cablebot code.
 No burger-gripper mesh, tool transform or camera calibration was copied.
+
+## Camera-free derivative used by default
+
+`meshes/table/Table_camera_free.obj` is derived from the retained original
+`Table.obj`. Removed groups: `Body1:6` (depth camera), `Body13` (overhead camera
+cable), and `Body1:5` / `Body2` (the two upper mounting/bracket parts). The
+aluminium support frame (`Body1:4`), table, monitor and remaining cabling are
+retained. Face vertex indices were compacted; surviving vertex coordinates,
+materials and face winding are unchanged. The derivative uses the unchanged
+`Table.mtl`; source attribution/license status above also applies to it.

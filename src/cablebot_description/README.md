@@ -3,7 +3,7 @@
 This populated package adds a simulation table and an optional custom-tool stub
 to upstream `ur_description` UR5e. It does not replace UR driver calibration.
 
-- `urdf/cablebot_sim.urdf.xacro`: UR5e + reference table visual.
+- `urdf/cablebot_sim.urdf.xacro`: UR5e + camera-free reference table visual.
 - `urdf/end_effector_stub.xacro`: replace this with your own measured tool/CAD.
 - `config/simulation_scene.yaml`: reference table collision box and four boundary
   boxes copied numerically from Burger Bot; IDs `table`, `backWall`, `sideWall`,
@@ -42,3 +42,20 @@ actual gripper measurements. Do not copy the reference burger-gripper CAD or use
 these placeholder dimensions for physical pickup. A real deployment model needs
 its own validated launch/model and matching planning scene; the built-in real
 bringup continues to use the upstream empty arm.
+
+## Editing the table visual
+
+The default visual is `meshes/table/Table_camera_free.obj`. It removes the
+reference depth camera, its overhead cable and the two camera mounting/bracket
+parts; the table, aluminium support frame, monitor and other wires remain. The
+original `Table.obj` and shared `Table.mtl` are retained. To restore the original
+appearance, change the mesh filename in `urdf/cablebot_sim.urdf.xacro` back to
+`Table.obj` and relaunch.
+
+For further edits, work on OBJ groups in a mesh editor, preserving the coordinate
+axes, metre scale, material-library reference and face winding. Export beside
+`Table.mtl`, select the filename in the Xacro and rebuild this description package
+if needed. Do not reset the object's origin or apply a new scene offset during
+export. Restart simulation/RViz to reload the mesh. This visual-only edit does
+not change `config/simulation_scene.yaml` or the MoveIt collision table/boundaries;
+physical geometry changes need corresponding collision-model updates.
