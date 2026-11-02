@@ -36,6 +36,17 @@ class SerialTransport:
                     raise RuntimeError('Serial write failed')
                 data = data[count:]
 
+    def select_sensor_mode(self, enabled, timeout):
+        """Select firmware I2C policy without arming or actuating the servo."""
+        if type(enabled) is not bool:
+            raise ValueError('use_ina219 must be boolean')
+        reply = self.request(dict(cmd='SET_SENSOR_MODE', use_ina219=enabled), timeout)
+        if (reply.get('ok') is not True or reply.get('completed') is not True
+                or reply.get('sensor_mode_selected') is not True
+                or reply.get('ina219_enabled') is not enabled):
+            raise RuntimeError('Sensor-mode selection failed; updated firmware required: ' + str(reply))
+        return reply
+
     def stop(self):
         # Reserved ID 0: never mistaken for an in-flight MOVE/SERVO reply.
         self.send(dict(cmd='STOP', id=0))

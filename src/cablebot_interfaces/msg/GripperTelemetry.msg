@@ -11,3 +11,11 @@ float64 current_a
 float64 power_w
 uint16 commanded_pulse_us
 string detail
+# Last current-based CLOSE observation; cleared by new motion, STOP or fault.
+# Historical electrical contact, not present cable retention or measured jaw width.
+bool contact_checked
+bool current_contact_detected
+uint32 contact_command_id
+# Runtime sensor selection negotiated over serial; false before host selection.
+bool sensor_mode_selected
+bool ina219_enabled

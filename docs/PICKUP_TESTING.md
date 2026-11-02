@@ -763,3 +763,79 @@ Camera Image displays can be used during playback; a standalone RViz session may
 show MoveIt panel errors because no live planning server is running. Recorded
 mission status is playback data, not a newly executing mission. This workflow
 records observations, not physical pickup validation.
+
+### Open-loop servo bench option
+
+The [Teensy configuration guide](../firmware/teensy_gripper/README.md) documents
+`use_ina219:=false` on the ROS gripper node for timed OPEN/CLOSE/HOME without a
+sensor. It selects the mode over serial; the INA219 may be present or absent.
+Flash the updated protocol once; subsequent mode changes require a node restart.
+The default `use_ina219:=true` requires a functioning sensor for motion. Configure calibrated servo pulse and
+angle endpoints, safe `MIN_GRIPPER_ANGLE_DEG` / `MAX_GRIPPER_ANGLE_DEG`, and
+`HOME_ANGLE_DEG=90` (assumed half-open) before enabling actuation.
+With firmware `HOME_ON_STARTUP=true`, the gripper commands 90° once after USB mode selection, explicit REARM and
+configuration/sensor checks pass. Firmware actuation enable controls
+this startup motion independently of ROS's service gate. Set it false for explicit
+HOME only. Wait for the startup command window before issuing service commands.
+OPEN/CLOSE targets are ROS `open_angle_deg` / `close_angle_deg` parameters, sent
+as `angle_deg` with each serial request; the firmware enforces its own travel
+bounds. Set these under `gripper_controller.ros__parameters` in central YAML, or
+pass `-p open_angle_deg:=145.0 -p close_angle_deg:=35.0` to `gripper-serial`
+(example angles only). Firmware and ROS host must both be updated because old
+angle-free OPEN/CLOSE requests are rejected. Existing `gripper-serial` and
+`gripper-open` / `gripper-close` / `gripper-home` commands remain the same.
+Electrical telemetry remains invalid with an OPEN LOOP detail, and no electrical
+limits or object-contact evidence are available in this mode. The mission still
+requires measured grip feedback and cannot use this firmware for real pickup.
+
+### Measuring gripper current before selecting limits
+
+Use the [firmware current calibration guide](../firmware/CURRENT_CALIBRATION.md)
+and `/usr/bin/python3 firmware/calibrate_gripper.py --help`. The tool owns the
+USB serial port directly; stop ROS/serial-monitor owners first. Disable firmware
+startup homing for calibration and verify INA219 scaling. It records labelled
+trials as CSV/JSON, rejects invalid/stale telemetry and sends STOP after explicit
+motion trials. It never clears faults automatically or weakens firmware limits.
+Idle recording needs no actuation; motion needs existing calibrated pulses and
+provisional component-based electrical limits. Repeated trials plus explicit
+margin/ceiling can produce an overcurrent candidate for review, not proof of grip.
+
+### Current-based CLOSE contact observation
+
+The [Teensy guide](../firmware/teensy_gripper/README.md#current-based-contact-detection-for-close)
+describes optional `CURRENT_CONTACT_ENABLED` detection, its calibrated
+`CONTACT_CURRENT_A` threshold, startup-ignore window and sustained-current dwell.
+It is disabled by default. Collect calibration baselines with it disabled first;
+then configure, compile and upload only after choosing a threshold from measured
+empty-close versus cable-contact traces. Electrical faults retain priority.
+
+ROS `require_current_contact:=true` makes the bench CLOSE service require the
+MCU's structured current-contact result instead of accepting timed completion.
+`GripperControl` responses and `GripperTelemetry` expose separate
+`contact_checked` / `current_contact_detected` flags; telemetry also identifies
+the observed CLOSE with `contact_command_id`. Rebuild the workspace and restart
+consumers for these interface additions. A detected contact ends the bounded
+command and detaches PWM, so the observation is historical, not live retention.
+No-contact timeout fails; new motion/STOP/REARM/fault clears the observation.
+The mission's measured-width/verified-grip action remains separate: current alone
+can also indicate jams/end stops and does not establish a safe lift or carry.
+
+### ROS selection of INA219 versus open-loop mode
+
+Set `gripper_controller.ros__parameters.use_ina219` in central YAML, or launch:
+
+```bash
+scripts/cablebot.sh gripper-serial -p use_ina219:=true -p command_enabled:=true
+# Or, with INA219 optionally unplugged:
+scripts/cablebot.sh gripper-serial -p use_ina219:=false \
+  -p require_current_contact:=false -p command_enabled:=true
+```
+
+Stop the previous serial owner first. The host negotiates `SET_SENSOR_MODE` and
+requires matching acknowledgement. Selection leaves the servo disarmed; inspect
+telemetry and explicitly REARM before movement. Startup HOME, if configured,
+waits for that rearm. Changing this read-only parameter requires restarting the
+node; it does not require reflashing after the updated sketch is installed.
+No sensor reads occur before selection or in open-loop mode. Sensor failures in
+INA219 mode fault instead of falling back. Mode changes do not clear faults, and
+active commands reject them. The calibration tool always selects INA219 mode.

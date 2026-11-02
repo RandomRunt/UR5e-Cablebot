@@ -9,18 +9,32 @@ constexpr uint8_t INA_ADDRESS = 0x40;  // Verify address straps.
 // Verify the physical shunt (often labelled R100 = 0.1 ohm). This is provisional.
 constexpr float SHUNT_OHMS = 0.1f;
 constexpr bool SHUNT_VERIFIED = false;
+// INA219 mode is selected by ROS SET_SENSOR_MODE after USB connects.
+// Boot performs no I2C reads and permits no motion until selection and REARM.
 // Fill from the exact servo model, unloaded mechanism trials and PSU ratings.
 // No servo pulses are sent until the configuration is explicitly enabled.
 constexpr bool ACTUATION_ENABLED = false;
 constexpr uint16_t MIN_PULSE_US = 0;
 constexpr uint16_t MAX_PULSE_US = 0;
-constexpr uint16_t OPEN_PULSE_US = 0;
-constexpr uint16_t CLOSE_PULSE_US = 0;
-constexpr uint16_t HOME_PULSE_US = 0;  // Commanded reference, NOT sensor homing.
+// Pulse endpoints above correspond to these calibrated servo angles.
+// Degrees are command coordinates, never measured angle or jaw position.
+constexpr float SERVO_MIN_ANGLE_DEG = 0.0f;
+constexpr float SERVO_MAX_ANGLE_DEG = 180.0f;  // Set exact servo travel (e.g. 270).
+constexpr float MIN_GRIPPER_ANGLE_DEG = 0.0f;
+constexpr float MAX_GRIPPER_ANGLE_DEG = 180.0f;
+constexpr float HOME_ANGLE_DEG = 90.0f; // Assumed half-open, not measured homing.
+// After host mode selection and explicit REARM, initialise to HOME once.
+constexpr bool HOME_ON_STARTUP = true;
 constexpr uint32_t COMMAND_MS = 1000;
 constexpr float MAX_CURRENT_A = 0.0f;
 constexpr float MIN_BUS_V = 0.0f;
 constexpr float MAX_BUS_V = 0.0f;
+// Opt-in contact heuristic for CLOSE only. Calibrate before enabling.
+// Threshold must exceed free-closing load and remain below MAX_CURRENT_A.
+constexpr bool CURRENT_CONTACT_ENABLED = false;
+constexpr float CONTACT_CURRENT_A = 0.0f; // No guessed grip threshold.
+constexpr uint32_t CONTACT_IGNORE_MS = 200; // Ignore motor startup surge.
+constexpr uint32_t CONTACT_SUSTAIN_MS = 150; // Consecutive healthy high readings.
 constexpr uint32_t SAMPLE_MS = 50;
 constexpr uint32_t TELEMETRY_MS = 100;
 }
