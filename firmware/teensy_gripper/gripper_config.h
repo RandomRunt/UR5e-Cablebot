@@ -13,13 +13,15 @@ constexpr bool SHUNT_VERIFIED = false;
 // Boot performs no I2C reads and permits no motion until selection and REARM.
 // Fill from the exact servo model, unloaded mechanism trials and PSU ratings.
 // No servo pulses are sent until the configuration is explicitly enabled.
-constexpr bool ACTUATION_ENABLED = false;
-constexpr uint16_t MIN_PULSE_US = 0;
-constexpr uint16_t MAX_PULSE_US = 0;
+constexpr bool ACTUATION_ENABLED = true;
+// Nominal SunFounder SF3218MG (20 kg, 270-degree) mapping; not measured calibration.
+// Confirm exact model before use; existing gripper travel below is not expanded.
+constexpr uint16_t MIN_PULSE_US = 500;
+constexpr uint16_t MAX_PULSE_US = 2500;
 // Pulse endpoints above correspond to these calibrated servo angles.
 // Degrees are command coordinates, never measured angle or jaw position.
 constexpr float SERVO_MIN_ANGLE_DEG = 0.0f;
-constexpr float SERVO_MAX_ANGLE_DEG = 180.0f;  // Set exact servo travel (e.g. 270).
+constexpr float SERVO_MAX_ANGLE_DEG = 270.0f;  // SF3218MG nominal travel.
 constexpr float MIN_GRIPPER_ANGLE_DEG = 0.0f;
 constexpr float MAX_GRIPPER_ANGLE_DEG = 180.0f;
 constexpr float HOME_ANGLE_DEG = 90.0f; // Assumed half-open, not measured homing.
@@ -36,5 +38,7 @@ constexpr float CONTACT_CURRENT_A = 0.0f; // No guessed grip threshold.
 constexpr uint32_t CONTACT_IGNORE_MS = 200; // Ignore motor startup surge.
 constexpr uint32_t CONTACT_SUSTAIN_MS = 150; // Consecutive healthy high readings.
 constexpr uint32_t SAMPLE_MS = 50;
+// Temporary quiet Serial Monitor mode; restore true before ROS/recording use.
+constexpr bool TELEMETRY_ENABLED = false;
 constexpr uint32_t TELEMETRY_MS = 100;
 }

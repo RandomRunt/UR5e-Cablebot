@@ -21,7 +21,7 @@ void clearContact() {
   contactCommandId = 0; contactDetector.reset();
 }
 float busV = NAN, shuntMv = NAN, currentA = NAN, powerW = NAN;
-const char *detail = "Starting; actuation disabled until configured";
+const char *statusDetail = "Starting; actuation disabled until configured";
 
 void reply(uint32_t id, bool ok, const char *reason, bool completed = false,
            bool checked = false, bool detected = false) {
@@ -38,7 +38,7 @@ void stopSignal() {
   servo.detach(); pinMode(config::SERVO_PIN, OUTPUT); digitalWrite(config::SERVO_PIN, LOW);
 }
 void trip(const char *reason) {
-  stopSignal(); clearContact(); fault = true; detail = reason;
+  stopSignal(); clearContact(); fault = true; statusDetail = reason;
   if (active) { active = false; reply(activeId, false, reason); }
 }
 bool writeRegister(uint8_t reg, uint16_t value) {
@@ -90,8 +90,8 @@ void sample() {
         config::CONTACT_SUSTAIN_MS, 2 * config::SAMPLE_MS)) {
     stopSignal(); active = false; contactMonitoring = false;
     contactChecked = true; currentContact = true;
-    detail = "Sustained current contact detected; cable/jam/end stop unresolved; PWM detached";
-    reply(activeId, true, detail, true, true, true);
+    statusDetail = "Sustained current contact detected; cable/jam/end stop unresolved; PWM detached";
+    reply(activeId, true, statusDetail, true, true, true);
   }
 }
 void telemetry() {
@@ -108,8 +108,8 @@ void telemetry() {
   out["contact_command_id"] = contactCommandId;
   if (!sensorMode.selected) out["detail"] = "Awaiting SET_SENSOR_MODE; motion disabled";
   else if (!sensorMode.enabled)
-    out["detail"] = String("OPEN LOOP: INA219 disabled; electrical/grip feedback unavailable; ") + detail;
-  else out["detail"] = !config::SHUNT_VERIFIED && !fault ? "Provisional shunt scaling; verify resistor" : detail;
+    out["detail"] = String("OPEN LOOP: INA219 disabled; electrical/grip feedback unavailable; ") + statusDetail;
+  else out["detail"] = !config::SHUNT_VERIFIED && !fault ? "Provisional shunt scaling; verify resistor" : statusDetail;
   serializeJson(out, Serial); Serial.println();
 }
 void startServo(float angle, uint32_t id) {
@@ -123,7 +123,7 @@ void startServo(float angle, uint32_t id) {
   servo.attach(config::SERVO_PIN, config::MIN_PULSE_US, config::MAX_PULSE_US);
   servo.writeMicroseconds(pulse);
   interrupts();
-  active = true; activeId = id; started = millis(); detail = "Servo command active";
+  active = true; activeId = id; started = millis(); statusDetail = "Servo command active";
 }
 void command(JsonDocument &in) {
   if (!in["id"].is<uint32_t>() || !in["cmd"].is<const char *>()) { trip("Malformed command"); return; }
@@ -131,7 +131,7 @@ void command(JsonDocument &in) {
   const char *cmd = in["cmd"];
   if (!strcmp(cmd, "STOP")) {
     startupHomePending = false;
-    stopSignal(); clearContact(); fault = true; detail = "STOP latched; REARM required";
+    stopSignal(); clearContact(); fault = true; statusDetail = "STOP latched; REARM required";
     if (active) { active = false; reply(activeId, false, "Stopped"); }
     reply(id, true, "Servo signal detached; external power remains on", true); return;
   }
@@ -148,16 +148,16 @@ void command(JsonDocument &in) {
       // 32V ADC range, +/-320mV shunt, 12-bit ADCs, continuous shunt+bus.
       if (!writeRegister(0, 0x399F)) {
         trip("INA219 configuration failed; selected sensor is required");
-        reply(id, false, detail); return;
+        reply(id, false, statusDetail); return;
       }
       sampled = millis(); // Allow a conversion before the first scheduled read.
     }
-    detail = "Sensor mode selected; inspect and REARM before motion";
-    reply(id, true, detail, true); return;
+    statusDetail = "Sensor mode selected; inspect and REARM before motion";
+    reply(id, true, statusDetail, true); return;
   }
   if (!strcmp(cmd, "REARM")) {
     if (!sensorMode.rearm(active, configured(), ready())) { reply(id, false, "Configuration/sensor/limits not ready"); return; }
-    clearContact(); fault = false; detail = "Rearmed"; reply(id, true, detail, true); return;
+    clearContact(); fault = false; statusDetail = "Rearmed"; reply(id, true, statusDetail, true); return;
   }
   if (!strcmp(cmd, "MOVE")) {
     reply(id, false, "Width/grip feedback unavailable; use OPEN/CLOSE/HOME for bench commands"); return;
@@ -237,14 +237,14 @@ void loop() {
     stopSignal(); active = false;
     if (contactMonitoring) {
       contactMonitoring = false; contactChecked = true; currentContact = false;
-      detail = "CLOSE timed out without sustained current contact; PWM detached";
-      reply(activeId, false, detail, true, true, false);
+      statusDetail = "CLOSE timed out without sustained current contact; PWM detached";
+      reply(activeId, false, statusDetail, true, true, false);
     } else {
-      detail = "Command window complete; jaw position/grip unmeasured";
-      reply(activeId, true, detail, true);
+      statusDetail = "Command window complete; jaw position/grip unmeasured";
+      reply(activeId, true, statusDetail, true);
     }
   }
-  if (Serial && elapsed(millis(), transmitted, config::TELEMETRY_MS)) {
+  if (config::TELEMETRY_ENABLED && Serial && elapsed(millis(), transmitted, config::TELEMETRY_MS)) {
     transmitted = millis(); telemetry();
   }
 }

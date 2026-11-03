@@ -839,3 +839,26 @@ node; it does not require reflashing after the updated sketch is installed.
 No sensor reads occur before selection or in open-loop mode. Sensor failures in
 INA219 mode fault instead of falling back. Mode changes do not clear faults, and
 active commands reject them. The calibration tool always selects INA219 mode.
+
+### Local SunFounder servo bench mapping (2026-11-03)
+
+The current firmware configuration enables actuation with a nominal SF3218MG
+20 kg mapping of 500–2500 microseconds over 0–270 degrees. These are not measured
+mechanism calibration. Existing gripper command limits remain 0–180 degrees;
+startup HOME remains enabled at 90 degrees (approximately 1167 microseconds,
+not the servo midpoint). Confirm the exact servo model and mechanical clearance
+before uploading. With no INA219, use Serial Monitor (115200 baud, newline)
+and send each line separately, waiting for its successful reply:
+
+```json
+{"cmd":"SET_SENSOR_MODE","use_ina219":false,"id":1}
+{"cmd":"REARM","id":2}
+```
+
+REARM triggers the one-second startup HOME window. Open-loop mode has no
+electrical cutoff. No ROS process should own the serial port during this test.
+
+For temporary quiet Serial Monitor calibration, `TELEMETRY_ENABLED=false` in
+`gripper_config.h` suppresses periodic JSON output but retains command replies
+and internal sensor/stop checks. Restore it to `true` and upload before using
+the ROS host or calibration recorder, which require telemetry.
