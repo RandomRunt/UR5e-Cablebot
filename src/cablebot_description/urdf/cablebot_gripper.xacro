@@ -10,6 +10,7 @@
     <xacro:property name="hc" value="${g['housing_collision']}"/>
     <xacro:property name="jc" value="${g['jaws_collision']}"/>
     <xacro:property name="tcp" value="${g['tcp']}"/>
+    <xacro:property name="tcp_adjust" value="${g.get('tcp_adjust_mm', [0.0, 0.0, 0.0])}"/>
 
     <!-- gripper_base_link coincides with tool0 rotated by the measured clocking (yaw). -->
     <joint name="gripper_mount_joint" type="fixed">
@@ -72,7 +73,7 @@
 
     <joint name="gripper_tcp_joint" type="fixed">
       <parent link="gripper_base_link"/><child link="gripper_tcp"/>
-      <origin xyz="${' '.join(map(str, tcp['xyz']))}" rpy="${' '.join(map(str, tcp['rpy']))}"/>
+      <origin xyz="${tcp['xyz'][0] + tcp_adjust[0] * 0.001} ${tcp['xyz'][1] + tcp_adjust[1] * 0.001} ${tcp['xyz'][2] + tcp_adjust[2] * 0.001}" rpy="${' '.join(map(str, tcp['rpy']))}"/>
     </joint>
     <link name="gripper_tcp"/>
   </xacro:macro>

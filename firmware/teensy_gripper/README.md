@@ -168,7 +168,7 @@ The sample numbers are illustrative. Invalid electrical values are JSON `null`.
 command. Disconnecting USB while active, malformed/overlong input and sensor/limit
 faults also detach. After inspection, `REARM` clears a fault only with a valid
 configuration and, when INA219 is enabled, fresh healthy electrical readings. Completed commands also detach
-after the configured duration. **Detaching PWM does not disconnect external power
+after the configured duration, unless `HOLD_SIGNAL_AFTER_COMMAND=true`, which keeps the last position driven until the next command, STOP, fault or USB disconnect. **Detaching PWM does not disconnect external power
 or guarantee the physical behaviour of the servo.** No continuous holding force
 is guaranteed; do not use these timed commands for autonomous carry.
 

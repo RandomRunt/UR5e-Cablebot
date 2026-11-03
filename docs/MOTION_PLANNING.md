@@ -21,7 +21,7 @@ least one representative MoveIt path is executed successfully on the real UR5e.
 | Full mission cycle (pick → rotate → insert 10 mm → release → retreat → home → repeat) | `cablebot_mission` stages, `/motion/insertion_contact`, `MoveToPose.follow_up` / `velocity_scale` | Done in simulation on the real MoveIt endpoint. Section 1b. |
 | Test execution on real UR5e | Procedure below | **You must run it** in the lab. |
 
-**Rebuilt gripper (2026-11-03).** TCP z is now 0.113 m and the finger tips are at 0.115 m, assuming the flange interface adds no height above the model. Real runs recorded before this date do not validate this model. Measure flange to finger tips, the TCP y offset and the camera frame before real motion. The RViz housing mesh is still the old part.
+**Rebuilt gripper (2026-11-03).** TCP z is now 0.113 m and the finger tips are at 0.115 m, assuming the flange interface adds no height above the model. Real runs recorded before this date do not validate this model. Measure flange to finger tips, the TCP y offset and the camera frame before real motion. For small corrections, edit `tcp_adjust_mm` in `gripper.yaml` and relaunch (rebuild `cablebot_description` if you did not use `--symlink-install`). The RViz housing mesh is still the old part.
 
 ## 1. Simulation (home, no hardware)
 

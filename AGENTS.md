@@ -499,3 +499,11 @@ camera availability or working Teensy motor firmware. Record hardware testing se
 - Added mission `connector_source` (default `detection`). Central YAML selects `demo`: `observe_depth` uses a fixed USB-A position [0.25, 0.25, 0.005] and observes nothing. Central YAML also sets `gripper_mode: serial`, `command_enabled: true`, `pickup_orientation_calibrated: true` (asserted by the user's instruction, not validated) and `launch_perception: false`. `execute` and `scene_ready` stay false, and `robot_mode` stays fake. Without a Teensy, the gripper node will fail at startup in default `pickup`.
 - Passed on macOS without ROS: Python compilation of changed files, seven transport/geometry tests, native firmware policy harness, four calibration tests, ten pickup unit tests, a check that all commanded angles are within limits, YAML parsing and `git diff --check`.
 - Not run: ROS build, ROS-graph tests, Teensy compilation or upload, and all hardware.
+
+
+### 2026-11-03 — Hold-signal flag and TCP fine adjustment
+
+- Added firmware `HOLD_SIGNAL_AFTER_COMMAND` (false, keeping existing behaviour). When true, a completed command keeps the servo signal on. A failed contact check still stops it, and USB disconnect now stops an idle held signal. `actuator_enabled` telemetry now reports `servo.attached()`.
+- Added `tcp_adjust_mm` to `gripper.yaml` (all zero), added to `tcp.xyz` by the xacro. Direction notes in the file were calculated offline for the home orientation with nominal UR5e kinematics.
+- Passed on macOS without ROS: seven transport/geometry tests, native firmware policy harness, ten pickup unit tests, `gripper_config.h` syntax check, YAML and xacro XML parsing, test compilation and `git diff --check`.
+- Not run: xacro processing, ROS build, ROS-graph tests, Teensy compilation or upload with either flag value, and all hardware.

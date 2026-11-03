@@ -26,6 +26,10 @@ constexpr float HOME_ANGLE_DEG = 150.0f; // Start position: assumed closed (0 mm
 // After host mode selection and explicit REARM, initialise to HOME once.
 constexpr bool HOME_ON_STARTUP = true;
 constexpr uint32_t COMMAND_MS = 1000;
+// false: cut the servo signal when a command finishes. true: keep driving the last
+// position until the next command, STOP, fault or USB disconnect. A held servo can
+// stall against the connector; without INA219 nothing limits its current.
+constexpr bool HOLD_SIGNAL_AFTER_COMMAND = false;
 constexpr float MAX_CURRENT_A = 0.0f;
 constexpr float MIN_BUS_V = 0.0f;
 constexpr float MAX_BUS_V = 0.0f;

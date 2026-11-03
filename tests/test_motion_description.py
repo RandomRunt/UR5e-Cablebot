@@ -69,7 +69,9 @@ class MotionDescriptionTest(unittest.TestCase):
         joints = {j.attrib['name']: j for j in model.findall('joint')}
         self.assertEqual(joints['gripper_mount_joint'].find('parent').attrib['link'], 'tool0')
         tcp = [float(v) for v in joints['gripper_tcp_joint'].find('origin').attrib['xyz'].split()]
-        self.assertEqual(tcp, self.gripper['tcp']['xyz'])
+        adjust = self.gripper.get('tcp_adjust_mm', [0.0, 0.0, 0.0])
+        for value, base, offset in zip(tcp, self.gripper['tcp']['xyz'], adjust):
+            self.assertAlmostEqual(value, base + offset * 0.001)
         # TCP must lie inside the jaw envelope (z range) so grasp targets are reachable.
         jaw = self.gripper['jaws_collision']
         self.assertLessEqual(tcp[2], jaw['xyz'][2] + jaw['size'][2] / 2)

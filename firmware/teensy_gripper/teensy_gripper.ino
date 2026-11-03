@@ -99,7 +99,7 @@ void telemetry() {
   out["event"] = "telemetry"; out["mcu_time_ms"] = millis();
   out["sensor_mode_selected"] = sensorMode.selected;
   out["ina219_enabled"] = sensorMode.selected && sensorMode.enabled;
-  out["shunt_verified"] = sensorMode.selected && sensorMode.enabled && config::SHUNT_VERIFIED; out["valid"] = valid; out["actuator_enabled"] = active; out["fault"] = fault;
+  out["shunt_verified"] = sensorMode.selected && sensorMode.enabled && config::SHUNT_VERIFIED; out["valid"] = valid; out["actuator_enabled"] = servo.attached(); out["fault"] = fault;
   out["bus_voltage_v"] = busV; out["shunt_voltage_mv"] = shuntMv;
   out["current_a"] = currentA; out["power_w"] = powerW;
   out["commanded_pulse_us"] = commandedPulse;
@@ -209,7 +209,7 @@ void setup() {
 void loop() {
   // Disconnect must win over a same-iteration contact completion.
   if (!Serial) {
-    if (active) trip("USB host disconnected");
+    if (active) trip("USB host disconnected"); else stopSignal();
     sensorMode.disconnect(); valid = false;
     busV = shuntMv = currentA = powerW = NAN; clearContact();
   }
@@ -234,7 +234,8 @@ void loop() {
     startServo(config::HOME_ANGLE_DEG, 0); // Unsolicited ID 0 completion, never a host transaction.
   }
   if (active && elapsed(millis(), started, config::COMMAND_MS)) {
-    stopSignal(); active = false;
+    if (contactMonitoring || !config::HOLD_SIGNAL_AFTER_COMMAND) stopSignal();
+    active = false;
     if (contactMonitoring) {
       contactMonitoring = false; contactChecked = true; currentContact = false;
       detail = "CLOSE timed out without sustained current contact; PWM detached";

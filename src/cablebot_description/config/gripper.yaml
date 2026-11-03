@@ -63,6 +63,12 @@ jaws_collision:
 # mission/motion code expects, TCP z = tool z (out of the flange) and the plug tip
 # points along TCP -x = tool -y (toward the camera).  [MEASURE pad centre]
 # Keep z <= jaw envelope tip (0.115) so the TCP lies inside the jaws.
+#
+# TCP FINE ADJUSTMENT: edit this line, then relaunch. Millimetres, tool0 axes, added to
+# tcp.xyz. It moves where the real fingers end up for the same target. At the pick
+# (home orientation): +z = fingers higher, +y = fingers toward base +x, +x = fingers
+# toward base +y. It does not change the collision boxes.
+tcp_adjust_mm: [0.0, 0.0, 0.0]
 tcp:
   xyz: [0.0, 0.0105, 0.113]
   rpy: [0.0, 0.0, 1.5707963267949]
