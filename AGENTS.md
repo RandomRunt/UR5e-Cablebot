@@ -40,7 +40,7 @@ return home and repeated cable handling are not implemented in this sequence.
 | --- | --- | --- |
 | Mission sequencing | `src/cablebot_mission/` | Eight-stage pickup/transfer sequence, manual stepping and task action; failed stages require reset. Physical operation remains unverified. |
 | Observation recording | `capture.launch.py`, `scripts/record_session.sh` | Camera/perception/mission capture with configured fake/real robot mode, execution disabled and SQLite rosbag topic selection. Synthetic status/static-TF bag check and short physical LifeCam/D435 colour/aligned-depth recording passed; sustained acquisition and calibrated perception remain unverified. |
-| Architecture diagram | `system_architecture.drawio`, matching `.drawio.png` | Seven packages with circular node symbols, implemented interfaces and upstream/hardware boundaries; planned D435 port identification explicitly marked. XML/embedded preview consistency and visual layout checked; not runtime/hardware validation. |
+| Architecture diagram | `system_architecture.drawio`, matching `.drawio.png` | Seven packages with aligned camera/topic rows, consistent typography, circular node symbols, implemented interfaces and upstream/hardware boundaries; planned D435 port identification, runtime sensor selection, angle commands, reference-firmware mission grip gap and temporary telemetry-off bench setting explicitly marked. XML/embedded preview consistency and visual layout checked; not runtime/hardware validation. |
 | Mock backend | `src/cablebot_bringup/` | Synthetic observations and motion endpoints for isolated mission debugging. |
 | Webcam | `src/cablebot_perception/`, upstream `v4l2_camera` | Integrated and standalone acquisition now use V4L2; independent webcam node handles marker/black-shape scene localisation and calibrated staging waypoints. Legacy standalone `device` argument is translated. Physical acquisition was not rerun for the refactor. |
 | RGB-D pickup perception | `src/cablebot_perception/` | Marker-based USB-A/RJ45 classification and depth deprojection; optional full-image cable-shape depth observation reports unknown type and is rejected by the mission. Visual port detection remains unimplemented. |
@@ -323,3 +323,28 @@ camera availability or working Teensy motor firmware. Record hardware testing se
 
 - Added firmware TELEMETRY_ENABLED=false to suppress periodic output at user request. Command replies and internal sampling/protection remain enabled; ROS watchdog/recording requires restoring true and reflashing. Updated pickup instructions.
 - Native firmware policy test and git diff --check passed. No full Teensy compilation/upload or hardware test performed.
+
+
+### 2026-11-03 — Audit architecture against current source
+
+- Compared the diagram with seven package manifests, mission sequence/endpoints, perception publishers, robot launch/controller selection, gripper host interfaces and current Teensy configuration/command handling. Existing package layout and mission/motion flow remain valid.
+- Updated editable draw.io labels and matching PNG for ROS-supplied angles, sensor/open-loop selection and REARM, optional electrical CLOSE contact, fixed startup HOME, timed PWM detach and STOP power limitation. Explicitly marked the reference firmware's unsupported measured-width mission action and the current telemetry-disabled bench setting that blocks ROS motion commands until restored. Preserved circular-node styling and existing connections.
+- Passed XML parsing, seven-package inventory, parent/edge-reference, circular-node and embedded PNG/XML equality checks. Visually inspected the updated PNG; git diff --check passed. Documentation/diagram changes only; no ROS nodes, MCU compilation/upload or hardware validation performed.
+
+
+### 2026-11-03 — Architecture diagram layout cleanup
+
+- Aligned camera cards and observation topic cards with their node rows, straightened camera input arrows, standardised typography and spacing, and shortened dense descriptions. Preserved seven-package ownership, circular-node colour conventions, interfaces and explicit hardware/mission limitations. Updated both editable draw.io and its PNG with matching embedded XML.
+- Passed XML/reference, circular geometry, text-fit and embedded XML equality checks; visually inspected the rendered preview. git diff --check passed. Diagram/documentation only; no runtime or hardware checks required or performed.
+
+
+### 2026-11-03 — Diagram text and arrow clearance
+
+- Reduced the small bringup-node labels to fit inside their circles and rerouted the motion-service connector above the motion package heading, eliminating its heading intersection. Updated draw.io and matching embedded-editable PNG.
+- Checked actual rendered text bounds against every other text block, rectangular/circular containment and every arrow segment with clearance margins; zero collisions remain. XML/edge-reference and PNG/XML equality checks and git diff --check passed. Visually inspected the final PNG. Diagram-only change; no runtime or hardware validation.
+
+
+### 2026-11-03 — Bringup title clearance correction
+
+- Enlarged the bringup package container and moved both circles and supporting cards below a dedicated title band, retaining space above the next package row. Updated editable XML and embedded PNG together.
+- Passed child containment, minimum header offset, rendered text/arrow collision and embedded XML consistency checks; visually checked the bringup crop. git diff --check passed. No runtime changes.

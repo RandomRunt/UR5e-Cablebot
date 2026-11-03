@@ -4,6 +4,10 @@ This implementation stops with the cable **held at the fixture staging waypoint*
 
 See the [editable system diagram](../system_architecture.drawio) and
 [PNG preview](../system_architecture.drawio.png) for package/node and interface details.
+The 2026-11-03 review includes sensor-mode/angle commands and the reference
+firmware mission-grip limitation. Its bench note reflects the current
+`TELEMETRY_ENABLED=false` setting: restore telemetry and reflash before ROS
+gripper commands, which require fresh matching sensor-mode telemetry.
 
 There are three independent boundaries:
 
