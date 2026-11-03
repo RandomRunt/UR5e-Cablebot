@@ -19,11 +19,14 @@ def start(context):
         'launch_robot': 'true', 'launch_webcam': 'true', 'launch_d435': 'true',
         'launch_perception': 'true', 'launch_gripper': 'true', 'launch_mission': 'true',
         'simulation_scene': 'auto', 'end_effector_stub': 'false',
+        'end_effector': 'gripper', 'workcell': 'true', 'gripper_config': '', 'workcell_config': '',
         'launch_rviz': 'true', 'webcam_device': '/dev/video0',
         'webcam_width': '640', 'webcam_height': '480', 'webcam_calibration': '',
-        'd435_serial': '', 'gripper_mode': 'disabled', 'gripper_serial': '/dev/ttyACM0',
-        'pickup_config': '', 'tcp_link': 'tool0', 'execute': 'false',
+        'd435_serial': '', 'd435_color_profile': '0,0,0', 'd435_depth_profile': '0,0,0',
+        'gripper_mode': 'disabled', 'gripper_serial': '/dev/ttyACM0',
+        'pickup_config': '', 'tcp_link': 'auto', 'execute': 'false',
         'scene_ready': 'false', 'pickup_orientation_calibrated': 'false', 'tcp_z_offset': '0.0',
+        'velocity_scale': '', 'headless_mode': 'false',
     }
     filename = os.path.abspath(LaunchConfiguration('bringup_config').perform(context))
     with open(filename) as stream:
@@ -43,15 +46,18 @@ def start(context):
     # This same ROS parameter file supplies per-node settings to the children.
     if not defaults['pickup_config']:
         defaults['pickup_config'] = filename
-    for name in ('pickup_config', 'webcam_calibration', 'robot_calibration'):
+    for name in ('pickup_config', 'webcam_calibration', 'robot_calibration',
+                 'gripper_config', 'workcell_config'):
         if defaults[name] and not os.path.isabs(defaults[name]):
             defaults[name] = os.path.join(os.path.dirname(filename), defaults[name])
     # DeclareLaunchArgument preserves an already supplied command-line value.
     actions = [DeclareLaunchArgument(name, default_value=default) for name, default in defaults.items()]
     for group, filename, arguments in [
-        ('robot', 'robot_sim', ['robot_mode', 'robot_ip', 'robot_calibration', 'launch_rviz', 'pickup_config', 'tcp_link', 'execute', 'scene_ready', 'simulation_scene', 'end_effector_stub']),
+        ('robot', 'robot_sim', ['robot_mode', 'robot_ip', 'robot_calibration', 'launch_rviz', 'pickup_config', 'tcp_link', 'execute', 'scene_ready', 'simulation_scene', 'end_effector_stub',
+                              'end_effector', 'workcell', 'gripper_config', 'workcell_config',
+                              'velocity_scale', 'headless_mode']),
         ('webcam', 'webcam', ['webcam_device', 'webcam_width', 'webcam_height']),
-        ('d435', 'd435', ['d435_serial']),
+        ('d435', 'd435', ['d435_serial', 'd435_color_profile', 'd435_depth_profile']),
         ('perception', 'perception', ['webcam_calibration', 'pickup_config']),
         ('gripper', 'gripper', ['gripper_mode', 'gripper_serial', 'pickup_config']),
         ('mission', 'mission', ['pickup_config', 'pickup_orientation_calibrated', 'tcp_z_offset']),

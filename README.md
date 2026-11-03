@@ -1,6 +1,6 @@
 # Cablebot — MTRN4231 Group A-3
 
-UR5e cable handling on Ubuntu 22.04 LTS and ROS 2 Humble. The implemented mission picks up one labelled USB-A/RJ45 connector and carries it to a fixture staging waypoint. **Insertion, release and repeated cable handling are not implemented.** Physical pickup remains unverified.
+UR5e cable handling on Ubuntu 22.04 LTS and ROS 2 Humble. The mission picks up one labelled USB-A/RJ45 connector, rotates it and inserts it 10 mm into the matching upward-facing port taken from the URDF, releases it and returns home (optionally repeating). Insertion is position-only. The cycle passes in fake-hardware simulation; physical operation remains unverified.
 
 ## Camera roles
 
@@ -28,10 +28,10 @@ The diagram shows the seven packages, independent nodes, camera feeds, mission i
 | Package | Responsibility |
 | --- | --- |
 | `cablebot_interfaces` | Shared messages, services and actions |
-| `cablebot_description` | UR5e/reference-table Xacro, mesh, scene geometry and optional custom-tool stub |
+| `cablebot_description` | UR5e + CAD-based Cablebot gripper Xacro, PC/backplate/port/cable frames, reference table, scene geometry |
 | `cablebot_perception` | Independent webcam waypoint and D435 RGB-D nodes, shared segmentation/projection algorithms |
-| `cablebot_mission` | Eight-stage mission, manual stepping, task action and stop/reset handling |
-| `cablebot_motion` | C++ MoveIt motion endpoint, execution gates and held-object collision proxy |
+| `cablebot_mission` | Full pick-insert-release mission, manual stepping, task action, stop/reset handling, Gateway 2 representative path |
+| `cablebot_motion` | C++ MoveIt motion endpoint (OMPL RRTConnect, Cartesian, named home), execution gates, held-object collision proxy |
 | `cablebot_gripper` | Disabled/mock/serial gripper action, high-level Teensy commands and INA219 telemetry |
 | `cablebot_bringup` | Integrated and independent launches, central YAML, RViz, recording and explicit synthetic backend |
 
@@ -46,7 +46,7 @@ source /opt/ros/humble/setup.bash
 PYTHONNOUSERSITE=1 colcon build --symlink-install
 source scripts/env.sh
 scripts/cablebot.sh mock       # terminal 1: synthetic observations/hardware
-scripts/cablebot.sh next       # terminal 2: one stage; repeat eight times
+scripts/cablebot.sh next       # terminal 2: one stage; repeat fourteen times
 ```
 
 When upgrading an existing checkout, use a clean Humble terminal and move old `build/`, `install/` and `log/` directories outside the workspace before rebuilding. Old generated package indexes can retain removed names. Do not source an old workspace overlay before the migration build. Local `config/local/*.yaml` node parameters remain compatible.
@@ -61,6 +61,18 @@ scripts/cablebot.sh workspace
 scripts/cablebot.sh depth
 ```
 
+## Motion planning and visualisation (Gateway 2)
+
+UR5e + custom gripper model, PC/backplate collision scene, TF frames, free-space moves
+as straight joint-space Pilz PTP motions (OMPL RRTConnect fallback), Cartesian alignment, the representative path
+Home → Approach → Pick → Move-to-PC → Align, RViz configuration and the real UR5e test
+procedure: see **[docs/MOTION_PLANNING.md](docs/MOTION_PLANNING.md)**.
+
+```bash
+scripts/cablebot.sh sim execute:=true scene_ready:=true velocity_scale:=0.5   # terminal 1
+scripts/cablebot.sh demo -p execute:=true                                      # terminal 2
+```
+
 ## At-home planning (no hardware)
 
 After building all seven packages (including `cablebot_description`), run from the repository root. No cameras, robot Ethernet or Teensy connection is needed.
@@ -71,7 +83,7 @@ After building all seven packages (including `cablebot_description`), run from t
 scripts/cablebot.sh sim
 ```
 
-`sim` explicitly selects fake hardware and disables cameras, perception, mission and gripper, overriding machine-local launch defaults. It starts plan-only with `tool0`. Wait for `Simulation table + four safety boxes accepted by MoveIt` before planning. RViz shows the table and collision boundaries; empty camera displays can be disabled.
+`sim` explicitly selects fake hardware and disables cameras, perception, mission and gripper, overriding machine-local launch defaults. It starts plan-only with the Cablebot gripper (`gripper_tcp`) and the PC/backplate workcell. Wait for `Collision objects accepted by MoveIt: ...` before planning. RViz shows the table and collision boundaries; empty camera displays can be disabled.
 
 **Terminal 2 — plan a target:**
 
@@ -79,7 +91,7 @@ scripts/cablebot.sh sim
 scripts/cablebot.sh plan 0.40 0.10 0.35
 ```
 
-XYZ is in metres in `base_link`, with a fixed downward tool orientation. Success reports `Plan valid; not executed`; the current robot state stays stationary. Use RViz's **MotionPlanning → Plan** to explore goals and preview paths. Disable the empty camera displays if desired.
+XYZ is in metres in `base_link`; the gripper keeps its current orientation (only the position changes). Success reports `Plan valid; not executed`; the current robot state stays stationary. Use RViz's **MotionPlanning → Plan** to explore goals and preview paths. Disable the empty camera displays if desired.
 
 To animate the fake robot, stop terminal 1 and relaunch:
 
@@ -94,7 +106,7 @@ scripts/cablebot.sh move 0.40 0.10 0.35
 scripts/cablebot.sh linear 0.40 0.10 0.30
 ```
 
-Fake mode now includes the Burger Bot reference table and four thin collision boxes (back, side, front and ceiling), plus a folded startup pose below the ceiling. These are simulation reference dimensions, not measured Cablebot geometry. `scene_ready` asserts readiness of the simulated scene. The separate `mock` command tests mission sequencing with synthetic responses; it does not animate the robot.
+Fake mode now includes the Burger Bot reference table and four thin collision boxes (back, side, front and ceiling), plus a startup pose at the motion home (below the ceiling). These are simulation reference dimensions, not measured Cablebot geometry. `scene_ready` asserts readiness of the simulated scene. The separate `mock` command tests mission sequencing with synthetic responses; it does not animate the robot.
 
 See [PICKUP_TESTING.md](docs/PICKUP_TESTING.md) for independent tests, configuration, calibration, real robot setup, motion gates and hardware limitations. The [Teensy gripper guide](firmware/teensy_gripper/README.md) covers OPEN/CLOSE/HOME commands, pin-6 servo control and INA219 voltage/current/power telemetry. Actuation requires verified firmware configuration; measured jaw/grip feedback and hardware validation remain outstanding. Measured camera/TCP calibration and validated collision geometry are required before pickup.
 
@@ -102,14 +114,14 @@ The [original design proposal](docs/ORIGINAL_DESIGN.md) is a historical referenc
 
 Use `scripts/cablebot.sh` as the single operational entrypoint. Redundant simulation/terminal wrappers and the obsolete architecture generator were removed. Calibration (`calibrate_webcam.py`) and RViz generation (`make_sim_rviz.py`) remain separate tools; environment setup and recording preflight remain shared helpers.
 
-## Table setup and custom end-effector stub
+## Table setup, gripper and end-effector stub
 
-`simulation_scene:=auto` (default) loads the table/safety boxes in fake mode only. Use `simulation_scene:=false` to restore the upstream empty-arm scene and upright startup pose. Real mode keeps its original model and rejects explicit reference-scene/stub options. These MoveIt collision boxes are software planning obstacles, not certified UR safety planes.
+`simulation_scene:=auto` (default) loads the table/safety boxes in fake mode only; real mode may opt in with `simulation_scene:=true` after checking the boxes against the bench. `workcell:=true` (default) adds the PC/backplate collision objects and port/cable frames in both modes. `end_effector:=gripper` (default) uses the CAD-based Cablebot gripper; `end_effector:=none` gives the upstream empty arm. Use `simulation_scene:=false` to restore the upstream scene and upright startup pose. These MoveIt collision boxes are software planning obstacles, not certified UR safety planes.
 
-To try a custom-tool placeholder, stop the previous simulation and launch:
+To try the older orange placeholder instead of the gripper, stop the previous simulation and launch:
 
 ```bash
-scripts/cablebot.sh sim end_effector_stub:=true tcp_link:=gripper_tcp
+scripts/cablebot.sh sim end_effector:=stub
 ```
 
 To restore the upstream scene/startup instead:

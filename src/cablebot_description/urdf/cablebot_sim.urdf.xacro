@@ -1,18 +1,7 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="$(arg name)">
-  <xacro:arg name="initial_positions_file" default="$(find cablebot_description)/config/initial_positions.yaml"/>
-  <xacro:arg name="end_effector_stub" default="false"/>
-  <!-- Preserve every upstream UR argument, including hardware/calibration arguments. -->
-  <xacro:include filename="$(find ur_description)/urdf/ur.urdf.xacro"/>
-  <xacro:property name="scene" value="${xacro.load_yaml('$(find cablebot_description)/config/simulation_scene.yaml')}"/>
-  <link name="table_link">
-    <visual>
-      <origin xyz="${' '.join(map(str, scene['table_visual']['xyz']))}" rpy="${' '.join(map(str, scene['table_visual']['rpy']))}"/>
-      <geometry><mesh filename="package://cablebot_description/meshes/table/Table_camera_free.obj"/></geometry>
-    </visual>
-    <!-- Collision table is a WORLD object in MoveIt, not a robot self-collision link. -->
-  </link>
-  <joint name="table_link_joint" type="fixed"><parent link="base_link"/><child link="table_link"/></joint>
-  <xacro:include filename="end_effector_stub.xacro"/>
-  <xacro:if value="$(arg end_effector_stub)"><xacro:cablebot_end_effector_stub/></xacro:if>
+  <!-- Legacy wrapper: UR5e + reference table, no tool, no workcell. -->
+  <xacro:arg name="end_effector" default="none"/>
+  <xacro:arg name="workcell" default="false"/>
+  <xacro:include filename="cablebot.urdf.xacro"/>
 </robot>

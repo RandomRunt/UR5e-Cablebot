@@ -51,13 +51,15 @@ class BringupConfigTest(unittest.TestCase):
             path = Path(directory) / 'local.yaml'
             path.write_text(yaml.safe_dump({'bringup': {'ros__parameters': {
                 'webcam_device': '/dev/video8', 'webcam_calibration': 'table.json',
-                'launch_d435': False, 'd435_serial': '_123456',
+                'launch_d435': False, 'd435_serial': '_123456', 'd435_color_profile': '640,480,15',
             }}}))
             context = self.load(path, webcam_device='/dev/video4', execute='false')
             values = context.launch_configurations
             self.assertEqual(values['webcam_device'], '/dev/video4')
             self.assertEqual(values['webcam_calibration'], str(Path(directory) / 'table.json'))
             self.assertEqual(values['launch_d435'], 'false')
+            self.assertEqual(values['d435_color_profile'], '640,480,15')
+            self.assertEqual(values['d435_depth_profile'], '0,0,0')
             self.assertEqual(values['d435_serial'], '_123456')
 
     def test_unknown_setting_rejected(self):

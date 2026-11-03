@@ -71,13 +71,20 @@ class PickupUnits(unittest.TestCase):
     def test_failed_step_does_not_advance(self):
         sequence=Sequence(); sequence.advance(); sequence.fail()
         with self.assertRaises(RuntimeError): sequence.advance()
-        self.assertEqual(sequence.next_step, 'move_cable')
+        with self.assertRaises(RuntimeError): sequence.restart()
+        self.assertEqual(sequence.next_step, 'observe_workspace')
 
-    def test_sequence_finishes_at_fixture(self):
+    def test_sequence_full_cycle_and_repeat(self):
         sequence=Sequence()
+        self.assertEqual(STEPS[0],'home')
+        for required in ('move_fixture','pre_insert','insert','release','retreat','return_home'):
+            self.assertIn(required,STEPS)
+        self.assertLess(STEPS.index('insert'),STEPS.index('release'))
         for step in STEPS:
             self.assertEqual(sequence.next_step,step);sequence.advance()
         self.assertEqual(sequence.next_step,'complete')
+        sequence.restart()
+        self.assertEqual((sequence.next_step,sequence.cycle),('observe_workspace',1))
 
     def test_webcam_marker_and_table_transform(self):
         image=np.zeros((160,200,3),np.uint8)
