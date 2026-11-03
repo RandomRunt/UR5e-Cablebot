@@ -29,7 +29,7 @@ class MissionController(Node):
         super().__init__('mission_controller')
         defaults = dict(frame='base_link', observation_timeout=5.0, operation_timeout=45.0,
                         max_observation_age=2.0, min_confidence=0.5,
-                        open_width=0.04, closed_width=0.0, grip_effort=10.0,
+                        open_width=0.032, closed_width=0.0, grip_effort=10.0,
                         pregrasp_height=0.06, tcp_z_offset=0.0,
                         tool_quaternion=[1.0, 0.0, 0.0, 0.0],
                         pickup_orientation_calibrated=False,

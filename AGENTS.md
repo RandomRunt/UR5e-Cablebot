@@ -313,3 +313,11 @@ camera availability or working Teensy motor firmware. Record hardware testing se
 - Hardcoded 40 mm open and 0 mm closed widths in `gripper_geometry.py`, converted using the 20 mm pitch diameter pinion, two racks and the prototype's 150-degree closed angle. Open is about 35.4 degrees. Removed the out-of-range 180/0 YAML angles. Added mock `/gripper/control` and telemetry; rearm now succeeds as a no-op outside serial mode.
 - Passed on macOS without ROS: Python compilation of changed files, six transport/geometry tests, native firmware policy harness, bringup YAML parsing and `git diff --check`.
 - Not run: ROS build, `test_mock_mission.py` (including the new service-mode class), `test_gripper_serial.py`, launch checks, Teensy compilation and all hardware; the development machine was macOS without ROS 2. Closed-at-150-degrees meaning zero jaw separation is unmeasured. Firmware detaches PWM after each command window, so holding during lift/transfer is unverified and may not work. No grip verification exists.
+
+
+### 2026-11-03 — 32 mm open width and INA219 not fitted
+
+- Changed the hardcoded open width to 32 mm (about 58.3 degrees) and the mission/YAML `open_width` to match. Set central YAML `use_ina219: false` because the INA219 is not currently fitted; the node default remains true, so direct `gripper-serial` runs must pass `-p use_ina219:=false`.
+- Read the firmware open-loop path: motion needs `ACTUATION_ENABLED` and valid pulses (500-2500 us), but no shunt or electrical limits. There is no current protection in this mode.
+- Passed on macOS without ROS: Python compilation of changed files, six transport/geometry tests, native firmware policy harness, bringup YAML parsing and `git diff --check`.
+- Not run: ROS build and integration tests, Teensy compilation and all hardware. The 32 mm width is computed from pinion geometry, not measured.

@@ -552,7 +552,7 @@ source scripts/env.sh
 ros2 run cablebot_mission mission_controller --ros-args \
   -p pickup_orientation_calibrated:=true \
   -p tcp_z_offset:=0.02 -p pregrasp_height:=0.06 \
-  -p open_width:=0.04 -p closed_width:=0.0 \
+  -p open_width:=0.032 -p closed_width:=0.0 \
   -p tool_quaternion:='[1.0, 0.0, 0.0, 0.0]'
 ```
 
@@ -560,7 +560,7 @@ Run `scripts/cablebot.sh next` once per stage. Inspect each pose and outcome. Th
 
 That contact requirement applies to the default `gripper_interface: action`. The central `bringup.yaml` selects `gripper_interface: service`, because current firmware rejects width `MOVE` commands. In service mode the mission sends OPEN/CLOSE through `/gripper/control`, fails on a gripper fault or stale `/gripper/telemetry`, sends `/gripper/stop` on mission stop and `/gripper/rearm` on mission reset. Serial operation also needs `command_enabled: true` and configured firmware. Call `/mission/reset` once before the first stage to arm the firmware; with `HOME_ON_STARTUP=true` that first rearm moves the servo to 90 degrees.
 
-**Service mode is open-loop.** Widths are hardcoded in `cablebot_gripper/gripper_geometry.py` (40 mm open = about 35.4 degrees, 0 mm closed = 150 degrees; 20 mm pitch diameter pinion, two racks). A successful CLOSE only means the command window finished: it does not confirm that a cable was gripped. The firmware also detaches servo PWM after each command window, so holding force during lift and transfer must be checked on the bench.
+**Service mode is open-loop.** Widths are hardcoded in `cablebot_gripper/gripper_geometry.py` (32 mm open = about 58.3 degrees, 0 mm closed = 150 degrees; 20 mm pitch diameter pinion, two racks). A successful CLOSE only means the command window finished: it does not confirm that a cable was gripped. The firmware also detaches servo PWM after each command window, so holding force during lift and transfer must be checked on the bench. The central YAML sets `use_ina219: false` because no INA219 is fitted, so there is no firmware current protection. `gripper-serial` does not load that YAML; pass `-p use_ina219:=false` when running it directly.
 
 The mission freezes the accepted workspace target pair and grasp for the current trial. Keep the table, cable and fixture stationary between manually stepped stages; reset/re-observe if they move. Current transfer monitoring checks command results and initial grip evidence; continuous grip-loss/tension monitoring is a later addition.
 

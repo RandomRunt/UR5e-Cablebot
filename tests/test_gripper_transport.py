@@ -89,7 +89,7 @@ class TransportTest(unittest.TestCase):
 class GeometryTest(unittest.TestCase):
     def test_hardcoded_widths_stay_in_bench_range(self):
         self.assertAlmostEqual(width_to_angle_deg(CLOSED_WIDTH_M), 150.0)
-        self.assertAlmostEqual(width_to_angle_deg(OPEN_WIDTH_M), 35.41, places=2)
+        self.assertAlmostEqual(width_to_angle_deg(OPEN_WIDTH_M), 58.33, places=2)
         self.assertGreaterEqual(width_to_angle_deg(OPEN_WIDTH_M), 35.0)
 
     def test_half_open_park_angle(self):

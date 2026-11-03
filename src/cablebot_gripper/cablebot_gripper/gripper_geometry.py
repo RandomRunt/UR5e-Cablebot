@@ -3,7 +3,7 @@ import math
 
 PINION_PITCH_RADIUS_M = 0.010  # 10 teeth, module 2: 20 mm pitch circle diameter.
 RACKS = 2  # Both jaws move, so separation changes by 2 * radius per radian.
-OPEN_WIDTH_M = 0.040
+OPEN_WIDTH_M = 0.032
 CLOSED_WIDTH_M = 0.0
 # Bench-calibrated closed angle (gripper/prototype). The angle falls as the jaws open.
 CLOSED_ANGLE_DEG = 150.0
