@@ -25,7 +25,7 @@ bringup:
     workcell: true         # PC/backplate collision + port/cable TF frames (description config/workcell.yaml)
     gripper_config: ''     # Empty = cablebot_description/config/gripper.yaml
     workcell_config: ''    # Empty = cablebot_description/config/workcell.yaml
-    launch_webcam: true
+    launch_webcam: false   # Webcam no longer used
     launch_d435: true
     launch_perception: true
     launch_gripper: true
@@ -52,6 +52,7 @@ cable_pose_estimator:
     rgb_topic: /camera/camera/color/image_raw
     depth_topic: /camera/camera/aligned_depth_to_color/image_raw
     camera_info_topic: /camera/camera/color/camera_info
+    max_depth: 0.256  # m; team limit. The camera must observe from within this range
 
 mission_controller:
   ros__parameters:
@@ -62,7 +63,7 @@ mission_controller:
     grip_effort: 10.0
     tool_quaternion: [0.0, 1.0, 0.0, 0.0]  # pickup without TCP TF: gripper as at home (tool down, TCP x = -base x)
     use_detected_yaw: false       # true: turn the grasp to the detected plug direction (orientation_resolved)
-    grasp_min_tcp_height: 0.004   # m; finger tips are 0.002 below the TCP: keep them 2 mm off the table
+    grasp_min_tcp_height: 0.005   # m; held box must clear the table (half height 4.5 mm); tips 3 mm off
     # Full cycle: ports from URDF frames (cablebot_description/config/workcell.yaml).
     start_home: true
     repeat: false                 # true: next cable after return_home until none seen
@@ -110,7 +111,7 @@ motion_controller:
     # wrist-up variant on the pendant caused a protective stop, so it was reverted.
     named_target_names: [home]
     named_targets.home: [1.5818, -1.6251, 1.8436, -1.7900, -1.5760, 1.5818]
-    payload_geometry_configured: false
+    payload_geometry_configured: true  # Size not yet measured; covers USB 16 mm and RJ45 11.5 mm wide
     # Held-connector box in the TCP frame (plug body + tip, tip along -x).
     # Placeholder USB-A plug: measure before enabling on the real robot.
     payload_dimensions: [0.044, 0.018, 0.009]

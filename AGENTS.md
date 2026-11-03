@@ -474,3 +474,11 @@ camera availability or working Teensy motor firmware. Record hardware testing se
 - `grasp_min_tcp_height` is 0.004 m, keeping the same 2 mm tip clearance. Body and finger boxes were compressed to fit the 115 mm stack with their old footprints. The 31 mm finger length, TCP y, plate footprint, camera frame and `end_effector_housing.stl` are NOT from the rebuilt gripper.
 - Passed on macOS without ROS: Python compilation of changed files, six transport/geometry tests, native firmware policy harness, ten pickup unit tests, a YAML check that the collision stack is continuous (0 to 0.115 m) with the TCP inside the jaws, and `git diff --check`. `test_motion_description.py` and `test_bringup_config.py` could not start here (no `xacro` or `launch` modules).
 - Not run: ROS build, all ROS-graph tests, xacro-dependent tests, planning with the new geometry, Teensy compilation and all hardware. The 2026-11-02 real TCP height check and all real runs in this log predate the rebuild and do not validate this model. The earlier warning stands: mission `pre_insert`/`insert` must not run on the real robot.
+
+
+### 2026-11-03 — D435-only configuration, payload enabled, insertion allowed by user
+
+- At the user's request: `launch_webcam: false`, D435 `max_depth: 0.256`, `payload_geometry_configured: true`. Payload dimensions are still unmeasured. `grasp_min_tcp_height` raised to 0.005 m because the 9 mm held box would otherwise start 0.5 mm into the table and could make MoveIt reject the lift.
+- User reports the plate overhang is fixed and wants mission `pre_insert`/`insert` run. This replaces the earlier instruction not to run them. No plate change is in this repository: `gripper.yaml` still has the centred 150 mm plate box, so MoveIt cannot check the reported fix.
+- Mission still needs `/workspace_waypoints`, which only `port_locator` (webcam) publishes, so `observe_workspace` cannot pass without the webcam until a replacement is added. `scripts/record_session.sh` camera preflight may also still require the webcam.
+- Passed on macOS without ROS: Python compilation of changed files, six transport/geometry tests, native firmware policy harness, ten pickup unit tests, bringup YAML parsing and `git diff --check`. Not run: ROS build, ROS-graph tests, planning with these settings, Teensy compilation and all hardware.

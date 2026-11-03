@@ -59,7 +59,7 @@ class RepresentativePath(Node):
         p('pre_align_distance', 0.10)   # m plug tip to port face before the Cartesian align
         p('align_distance', 0.04)       # m plug tip to port face after align (no contact)
         p('plug_tip_offset', 0.028)     # m from TCP (grasp centre) to plug tip along the plug
-        p('grasp_min_tcp_height', 0.004)  # m; finger tips 0.002 below the TCP stay 2 mm off the table
+        p('grasp_min_tcp_height', 0.005)  # m; held box clears the table; finger tips 3 mm off
         p('service_timeout', 400.0)
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, self)  # spun by our own spin calls

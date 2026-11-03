@@ -170,7 +170,7 @@ along the table; z up. Without it, the fixed `tool_quaternion` is used (cable al
 base x, tip toward the robot).
 
 **Grasp height.** The finger tips reach 2 mm below the TCP. The grasp TCP is never
-lower than `grasp_min_tcp_height` (0.004 m), so the fingers stay 2 mm off the table even
+lower than `grasp_min_tcp_height` (0.005 m), so the fingers stay 3 mm off the table and the 9 mm held-plug box clears it even
 if the detection reports the top of a flat plug.
 
 To change how the connector is turned:
