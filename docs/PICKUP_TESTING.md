@@ -1,6 +1,8 @@
 # Pickup and transfer: incremental testing
 
-This implementation stops with the cable **held at the fixture staging waypoint**. It does not insert, release, return home, or loop over multiple cables. Test one labelled cable on a stationary table at a time.
+> Gateway 2 motion planning, gripper/PC model, RViz and the real UR5e path test: see [MOTION_PLANNING.md](MOTION_PLANNING.md).
+
+The mission now continues past the fixture staging waypoint: it rotates the TCP, inserts into the URDF port, releases and returns home (see [MOTION_PLANNING.md](MOTION_PLANNING.md) section 1b). The incremental pickup tests below still apply to its first stages. Test one labelled cable on a stationary table at a time.
 
 See the [editable system diagram](../system_architecture.drawio) and
 [PNG preview](../system_architecture.drawio.png) for package/node and interface details.
@@ -156,6 +158,10 @@ defaults; use the parent for the central configuration.
 Use `/dev/v4l/by-id/...` for stable webcam selection and `/dev/serial/by-id/...`
 for the Teensy where available. Quote the D435 serial string, e.g.
 `d435_serial: '_123456789'`. The D435 is selected by serial, not a tty path.
+The D435's default streams need a USB 3 link. Check it with `lsusb -t | grep uvcvideo`: it
+should show 5000M. On a 480M (USB 2) link, for example a VM USB 2 controller, frames time out
+("Frames didn't arrive within 5 seconds"). Set `d435_color_profile: '640,480,15'` and
+`d435_depth_profile: '480,270,15'` until the camera is on USB 3.
 The simulation shell shortcut uses the central webcam setting unless
 `WEBCAM_DEV` is explicitly set.
 
@@ -186,8 +192,8 @@ for those upstream camera options.
 
 The fake driver and MoveIt both select `joint_trajectory_controller`; all nodes
 use wall time. MoveIt, RViz and the motion endpoint share expanded URDF/SRDF and
-kinematics. Fake mode also shares the reference-table Xacro with the driver, uses a
-folded initial pose and loads the table plus four safety boxes into MoveIt. The
+kinematics. Fake mode also shares the reference-table Xacro with the driver, starts at
+the motion home pose and loads the table plus four safety boxes into MoveIt. The
 end effector remains `tool0` unless the optional uncalibrated stub is enabled;
 there is no measured gripper TCP or camera mount. The integrated robot launch defaults to fake hardware. See the real-robot connection below.
 For a custom gripper model, use section 6 and set
@@ -223,7 +229,7 @@ implemented Teensy host interface. Firmware limitations still apply.
 
 After checking paths and the scene, `execute:=true scene_ready:=true` permits
 fake-arm execution. This does not supply camera extrinsics, calibrated pickup
-orientation or payload geometry. Full eight-stage pickup still requires the
+orientation or payload geometry. The full mission cycle still requires the
 calibrations and held-object configuration described below, plus a suitable
 robot/gripper model. No identity camera transform or synthetic observation is
 created. Without table calibration only webcam pixels are available; without
@@ -265,13 +271,16 @@ supports independently configured real/fake integrated setups.
 
 The [description package](../src/cablebot_description/README.md) includes the
 reference Burger Bot table mesh and exact back/side/front/ceiling box parameters.
-`simulation_scene:=auto` enables them in fake mode only. `simulation_scene:=false`
-restores the upstream empty-arm model/startup; explicit reference geometry or
-`end_effector_stub:=true` is rejected in real mode. The optional stub requires the
-simulation scene and adds an unmeasured `gripper_tcp`; it is not a deployment TCP.
+`simulation_scene:=auto` enables them in fake mode only; real mode may opt in with
+`simulation_scene:=true` once the boxes are checked against the bench.
+`simulation_scene:=false` restores the upstream model/startup. The default
+`end_effector:=gripper` (CAD housing, placeholder jaw envelope/TCP) and
+`workcell:=true` (PC/backplate objects, port/cable frames) apply in both modes;
+see [MOTION_PLANNING.md](MOTION_PLANNING.md). `end_effector:=stub` (orange
+placeholder) is rejected in real mode.
 
 The `simulation_scene` node waits for `/apply_planning_scene` and adds only its
-five named collision objects. It does not remove other world/payload objects.
+named collision objects (five reference boxes and/or `pc_case`, `backplate`). It does not remove other world/payload objects.
 Wait for its acceptance log before planning. `/motion/move` checks that required
 objects exist; removal causes planning/execution rejection. Restart bringup after
 a MoveIt restart. Loading geometry does not set `scene_ready` or enable execution.
@@ -513,7 +522,7 @@ In another terminal:
 scripts/cablebot.sh plan 0.40 0.10 0.35
 ```
 
-This requests a pose plan and does not execute it. The command assumes `base_link` and downward tool orientation; use `/motion/move` directly for other frames/orientations. The motion node rejects mismatched frames and invalid poses. The resulting trajectory is also available through normal MoveIt visualisation.
+This requests a pose plan and does not execute it. The command assumes `base_link` and keeps the gripper's current orientation (an all-zero quaternion in `/motion/move` means "keep orientation"); use `/motion/move` directly for other frames/orientations. The motion node rejects mismatched frames and invalid poses. The resulting trajectory is also available through normal MoveIt visualisation.
 
 For execution, validate the planning scene against the real table/fixture/tool, and relaunch the motion endpoint with explicit execution flags:
 
@@ -605,7 +614,7 @@ source scripts/env.sh
 /usr/bin/python3 tests/test_gripper_firmware_policy.py  # native policy, not Teensy compilation
 ```
 
-Unit tests cover stage progression, marker localisation, table projection, RGB-D classification/deprojection, invalid depth and ambiguity. The ROS integration test starts mock nodes only in ROS domain 87, checks all eight manual stages, a full action run, independent gripper control, injected motion failure, cancellation and missing observations. It shuts down its processes afterwards. The serial test uses a pseudo-terminal in ROS domain 88 to verify matching request IDs, open/close feedback and timeout/STOP behaviour without a Teensy. These tests do not validate physical calibration, actual MoveIt paths or Teensy firmware.
+Unit tests cover stage progression, marker localisation, table projection, RGB-D classification/deprojection, invalid depth and ambiguity. The ROS integration test starts mock nodes only in ROS domain 87, checks all fourteen manual stages, a full action run, independent gripper control, injected motion failure, cancellation and missing observations. It shuts down its processes afterwards. The serial test uses a pseudo-terminal in ROS domain 88 to verify matching request IDs, open/close feedback and timeout/STOP behaviour without a Teensy. These tests do not validate physical calibration, actual MoveIt paths or Teensy firmware.
 
 ## Black cable / black fixture observation
 

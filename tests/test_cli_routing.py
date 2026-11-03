@@ -34,7 +34,9 @@ class CliRouting(unittest.TestCase):
         for name in ('execute', 'scene_ready', 'end_effector_stub'):
             self.assertEqual(values[name], 'false')
         self.assertEqual(values['simulation_scene'], 'true')
-        self.assertEqual(values['tcp_link'], 'tool0')
+        self.assertEqual(values['tcp_link'], 'auto')
+        self.assertEqual(values['end_effector'], 'gripper')
+        self.assertEqual(values['workcell'], 'true')
 
     def test_sim_forwards_explicit_simulation_options(self):
         args = self.route('sim', 'end_effector_stub:=true', 'tcp_link:=gripper_tcp',
@@ -97,6 +99,16 @@ class CliRouting(unittest.TestCase):
         self.assertEqual(self.route('gripper-stop')[2], '/gripper/stop')
         self.assertEqual(self.route('gripper-rearm')[2], '/gripper/rearm')
         self.assertEqual(self.route('gripper-telemetry'), ['topic', 'echo', '/gripper/telemetry'])
+
+    def test_home_and_representative_path(self):
+        args = self.route('home')
+        self.assertEqual(args[:4], ['service', 'call', '/motion/named',
+                                    'cablebot_interfaces/srv/MoveToNamed'])
+        self.assertIn('execute: false', args[-1])
+        self.assertIn('execute: true', self.route('home-move')[-1])
+        self.assertEqual(self.route('demo', '-p', 'execute:=true'),
+                         ['run', 'cablebot_mission', 'representative_path', '--ros-args',
+                          '-p', 'execute:=true'])
 
     def test_plan_keeps_execution_disabled(self):
         args = self.route('plan', '0.4', '0.1', '0.35')

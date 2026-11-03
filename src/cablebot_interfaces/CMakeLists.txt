@@ -15,6 +15,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "action/ManipulateCable.action"
   "srv/VerifyConnection.srv"
   "srv/MoveToPose.srv"
+  "srv/MoveToNamed.srv"
   DEPENDENCIES geometry_msgs std_msgs
 )
 ament_export_dependencies(rosidl_default_runtime)

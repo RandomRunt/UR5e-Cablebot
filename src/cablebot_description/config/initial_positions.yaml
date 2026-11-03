@@ -1,7 +1,8 @@
-# Fake-hardware start only: folded below the simulation ceiling. Not a home command.
-shoulder_pan_joint: -1.57079632679
-shoulder_lift_joint: -1.57079632679
-elbow_joint: -1.57079632679
-wrist_1_joint: -1.57079632679
-wrist_2_joint: 1.57079632679
-wrist_3_joint: 0.0
+# Fake-hardware start only: the motion home pose (bringup.yaml named_targets.home =
+# the lab UR5e pendant home). Not a command to any real robot.
+shoulder_pan_joint: 1.5818
+shoulder_lift_joint: -1.6251
+elbow_joint: 1.8436
+wrist_1_joint: -1.7900
+wrist_2_joint: -1.5760
+wrist_3_joint: 1.5818

@@ -8,28 +8,36 @@ bringup:
     webcam_height: 480
     webcam_calibration: ''  # Measured table calibration JSON
     d435_serial: ''        # Empty = automatic; otherwise '_123456789' (quote it)
+    d435_color_profile: '0,0,0'  # width,height,fps; 0,0,0 = driver default (needs USB 3)
+    d435_depth_profile: '0,0,0'  # USB 2 link: colour '640,480,15', depth '480,270,15'
     gripper_mode: disabled # disabled, mock (synthetic), or serial
     gripper_serial: /dev/ttyACM0
 
     robot_mode: fake       # fake or real; real requires IP and extracted calibration
     robot_ip: ''
+    headless_mode: false      # real robot: driver sends its program (pendant in Remote Control); no pendant program
     robot_calibration: ''  # Extracted UR factory calibration YAML
     launch_robot: true
     launch_rviz: true
-    simulation_scene: auto # auto = reference table/safety boxes in FAKE mode only
-    end_effector_stub: false # Uncalibrated orange tool placeholder, fake only
+    simulation_scene: auto # auto = reference table/safety boxes in FAKE mode only; true also in real
+    end_effector_stub: false # Legacy: same as end_effector: stub
+    end_effector: gripper  # none, stub (orange placeholder, fake only) or gripper (CAD housing)
+    workcell: true         # PC/backplate collision + port/cable TF frames (description config/workcell.yaml)
+    gripper_config: ''     # Empty = cablebot_description/config/gripper.yaml
+    workcell_config: ''    # Empty = cablebot_description/config/workcell.yaml
     launch_webcam: true
     launch_d435: true
     launch_perception: true
     launch_gripper: true
     launch_mission: true
 
-    tcp_link: tool0        # Empty-arm model; not a measured gripper TCP
+    tcp_link: auto         # auto = gripper_tcp with a tool, tool0 without
     execute: false
     scene_ready: false
     pickup_orientation_calibrated: false
     tcp_z_offset: 0.0
     pickup_config: ''     # Empty = use node settings in THIS file
+    velocity_scale: ''    # Empty = motion_controller velocity/acceleration_scale below
 
 # Per-node ROS parameters. Explicit bringup settings above override matching
 # node settings (execution gates, TCP, calibration path, orientation assertion/Z).
@@ -51,18 +59,63 @@ mission_controller:
     open_width: 0.04
     closed_width: 0.0
     grip_effort: 10.0
-    tool_quaternion: [1.0, 0.0, 0.0, 0.0]
+    tool_quaternion: [0.0, 1.0, 0.0, 0.0]  # pickup without TCP TF: gripper as at home (tool down, TCP x = -base x)
+    use_detected_yaw: false       # true: turn the grasp to the detected plug direction (orientation_resolved)
+    grasp_min_tcp_height: 0.012   # m; finger tips are 0.010 below the TCP: keep them 2 mm off the table
+    # Full cycle: ports from URDF frames (cablebot_description/config/workcell.yaml).
+    start_home: true
+    repeat: false                 # true: next cable after return_home until none seen
+    port_frame_usb_a: port_usb_a
+    port_frame_rj45: port_rj45
+    port_grasp_rpy: [0.0, 1.5708, 0.0]  # [0, -1.5708, 0] if the plug tip points along +tool x
+    plug_tip_offset: 0.028        # m, TCP to plug tip  [MEASURE]
+    pre_insert_height: 0.03       # m, tip above port after the rotating free-space move
+    align_height: 0.005           # m, tip above port after the Cartesian align
+    insertion_depth: 0.010        # m, tip below the port opening when seated
+    insertion_velocity_scale: 0.01
+    retreat_height: 0.03          # m, straight up after release
 
 motion_controller:
   ros__parameters:
     planning_group: ur_manipulator
     velocity_scale: 0.05
     acceleration_scale: 0.05
+    # Free-space moves: nearest collision-free IK goal, then a straight joint-space
+    # Pilz PTP motion (like a UR movej); OMPL RRTConnect if PTP is blocked/unavailable.
+    # Cartesian moves: straight-line IK (like a UR movel).
+    ptp_pipeline: pilz_industrial_motion_planner  # '' = OMPL only
+    ptp_planner_id: PTP
+    ompl_pipeline: ompl
+    planner_id: RRTConnectkConfigDefault
+    planning_time: 5.0
+    planning_attempts: 5
+    cartesian_step: 0.002        # m between Cartesian IK samples
+    cartesian_jump_threshold: 0.0  # MoveIt relative check, 0 = disabled; see next line
+    cartesian_max_joint_step: 0.3  # rad per Cartesian step; larger = wrist flip, path rejected (0 = off)
+    # Arm configuration for IK goals (+1/-1 = sign of elbow / of sin(wrist 2); 0 = as home).
+    # Gripper pointing down: home configuration (wrist down). Gripper horizontal (inserting
+    # from the side just above the box): wrist UP, because wrist-down hangs wrist 1 into
+    # the table. The wrist changes over in move_fixture / return_home, high in the air.
+    preferred_elbow_sign: 0
+    preferred_wrist_sign: 0
+    horizontal_tool_wrist_sign: 0
+    cartesian_min_fraction: 0.999
+    seeded_ik_goal: true         # nearest collision-free IK (several seeds, 2*pi-wrapped); pose-goal fallback
+    ik_timeout: 0.5
+    cartesian_velocity_scale: 0.03  # slower for alignment/insertion
+    # Named joint targets for /motion/named (radians, UR joint order).
+    # Home = the lab UR5e's pendant home (team, 2026-11-02: keep the pendant home):
+    # [90.63, -93.11, 105.63, -102.56, -90.30, 90.63] deg, wrist down. Moving to the
+    # wrist-up variant on the pendant caused a protective stop, so it was reverted.
+    named_target_names: [home]
+    named_targets.home: [1.5818, -1.6251, 1.8436, -1.7900, -1.5760, 1.5818]
     payload_geometry_configured: false
-    # Examples only: measure dimensions/offset before enabling payload geometry.
-    payload_dimensions: [0.06, 0.025, 0.025]
-    payload_offset: [0.0, 0.0, 0.03]
-    touch_links: [tool0]
+    # Held-connector box in the TCP frame (plug body + tip, tip along -x).
+    # Placeholder USB-A plug: measure before enabling on the real robot.
+    payload_dimensions: [0.044, 0.018, 0.009]
+    payload_offset: [-0.006, 0.0, 0.0]
+    touch_links: [gripper_tcp, gripper_jaws_link, gripper_base_link, tool0]  # missing links are ignored
+    insertion_contact_objects: [backplate, pc_case]  # only the plug may touch these, only during insert
 
 gripper_controller:
   ros__parameters:

@@ -64,8 +64,8 @@ class MockMission(unittest.TestCase):
         self.assertTrue(self.wait(client.call_async(request)).results[0].successful)
 
     def test_steps_full_run_failure_and_cancel(self):
-        expected=['observe_workspace','move_cable','observe_depth','open_gripper',
-                  'approach','close_gripper','lift','move_fixture']
+        from cablebot_mission.sequence import STEPS
+        expected=list(STEPS)
         for stage in expected:
             result=self.trigger('/mission/next')
             self.assertTrue(result.success,result.message)
@@ -85,9 +85,11 @@ class MockMission(unittest.TestCase):
         handle=self.wait(run.send_goal_async(ExecuteTask.Goal()))
         reply=self.wait(handle.get_result_async())
         self.assertEqual(reply.status,4);self.assertTrue(reply.result.success,reply.result.reason)
-        # Twelve motion calls across two runs; inject failure on next move.
-        self.parameter('mock_backend','failure_on_move',13)
+        # Eleven /motion/move calls per cycle, two cycles; fail the next move
+        # (move_cable after home and observe_workspace succeed).
+        self.parameter('mock_backend','failure_on_move',23)
         self.assertTrue(self.trigger('/mission/reset').success)
+        self.assertIn('home succeeded',self.trigger('/mission/next').message)
         self.assertTrue(self.trigger('/mission/next').success)
         failed=self.trigger('/mission/next')
         self.assertFalse(failed.success)
@@ -105,6 +107,7 @@ class MockMission(unittest.TestCase):
         self.assertEqual(reply.status,5);self.assertFalse(reply.result.success)
         self.assertTrue(self.trigger('/mission/reset').success)
         self.parameter('mission_controller','observation_timeout',0.2)
+        self.assertTrue(self.trigger('/mission/next').success)  # home
         missing=self.trigger('/mission/next')
         self.assertFalse(missing.success)
         self.assertIn('No fresh',missing.message)

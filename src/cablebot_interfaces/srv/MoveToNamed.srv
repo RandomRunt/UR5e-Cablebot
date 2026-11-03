@@ -1,0 +1,7 @@
+# Plan (and optionally execute) to a named joint target from motion_controller
+# parameters, e.g. named_targets.home. Free-space OMPL planning.
+string name
+bool execute
+---
+bool success
+string reason
