@@ -18,11 +18,13 @@ from control_msgs.action import GripperCommand
 from cablebot_interfaces.action import ExecuteTask
 
 class MockMission(unittest.TestCase):
+    mission_args=[]
+
     @classmethod
     def setUpClass(cls):
         cls.logs=[]; cls.processes=[]
         for package, executable, args in [
-            ('cablebot_mission','mission_controller',['--ros-args','-p','pickup_orientation_calibrated:=true']),
+            ('cablebot_mission','mission_controller',['--ros-args','-p','pickup_orientation_calibrated:=true',*cls.mission_args]),
             ('cablebot_bringup','mock_backend',[]),
             ('cablebot_gripper','gripper_controller',['--ros-args','-p','mode:=mock'])]:
             log=tempfile.TemporaryFile(mode='w+')
@@ -108,5 +110,15 @@ class MockMission(unittest.TestCase):
         missing=self.trigger('/mission/next')
         self.assertFalse(missing.success)
         self.assertIn('No fresh',missing.message)
+
+class ServiceMission(MockMission):
+    """Repeats the mission scenarios through /gripper/control and telemetry."""
+    mission_args=['-p','gripper_interface:=service']
+
+    def test_invalid_interface_rejected(self):
+        result=subprocess.run(['ros2','run','cablebot_mission','mission_controller',
+            '--ros-args','-p','gripper_interface:=bad'],capture_output=True,text=True,timeout=10)
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('gripper_interface must be',result.stderr)
 
 if __name__=='__main__': unittest.main()

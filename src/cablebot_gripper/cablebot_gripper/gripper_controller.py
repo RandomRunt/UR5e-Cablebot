@@ -15,6 +15,7 @@ from cablebot_interfaces.msg import GripperState, GripperTelemetry
 from cablebot_interfaces.srv import GripperControl
 from std_srvs.srv import Trigger
 from rcl_interfaces.msg import ParameterDescriptor
+from .gripper_geometry import CLOSED_WIDTH_M, OPEN_WIDTH_M, width_to_angle_deg
 from .serial_transport import SerialTransport
 
 class GripperController(Node):
@@ -23,7 +24,8 @@ class GripperController(Node):
         for key, value in dict(mode='disabled', serial_device='/dev/ttyACM0', baud_rate=115200,
                                timeout=3.0, max_width=0.05, mock_object_width=0.015,
                                command_enabled=False, telemetry_timeout=1.0,
-                               open_angle_deg=180.0, close_angle_deg=0.0,
+                               open_angle_deg=width_to_angle_deg(OPEN_WIDTH_M),
+                               close_angle_deg=width_to_angle_deg(CLOSED_WIDTH_M),
                                require_current_contact=False, use_ina219=True).items():
             self.declare_parameter(key, value, ParameterDescriptor(
                 read_only=key == 'use_ina219',
@@ -130,6 +132,13 @@ class GripperController(Node):
             return
 
     def telemetry_watchdog(self):
+        if self.mode == 'mock':
+            msg = GripperTelemetry(detail='MOCK: synthetic, no electrical data')
+            msg.header.stamp = self.get_clock().now().to_msg()
+            for key in ('bus_voltage_v', 'shunt_voltage_mv', 'current_a', 'power_w'):
+                setattr(msg, key, float('nan'))
+            self.telemetry_pub.publish(msg)
+            return
         if self.transport and time.monotonic() - self.last_telemetry > self.get_parameter('telemetry_timeout').value:
             self.sensor_mode_matches = False
             msg = GripperTelemetry(valid=False, fault=True, detail='INA219 telemetry stale or unavailable')
@@ -146,6 +155,11 @@ class GripperController(Node):
                 pass
 
     def control(self, request, response):
+        if self.mode == 'mock':
+            response.success = request.command.upper().strip() in ('OPEN', 'CLOSE', 'HOME')
+            response.reason = ('MOCK command; no hardware' if response.success
+                               else 'Expected OPEN, CLOSE or HOME')
+            return response
         if not self.transport or not self.get_parameter('command_enabled').value:
             response.reason = 'Serial mode and command_enabled are required'
             return response
@@ -207,6 +221,10 @@ class GripperController(Node):
         return response
 
     def rearm_servo(self, request, response):
+        if self.mode != 'serial':
+            response.success = True
+            response.message = f'Gripper mode={self.mode}; nothing to rearm'
+            return response
         if not self.transport or not self.lock.acquire(blocking=False):
             response.message = 'Serial mode required or gripper busy'
             return response

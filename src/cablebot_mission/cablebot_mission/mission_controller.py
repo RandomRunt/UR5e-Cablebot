@@ -17,9 +17,12 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger, SetBool
 from tf2_ros import Buffer, TransformListener
 from cablebot_interfaces.action import ExecuteTask
-from cablebot_interfaces.msg import WorkspaceWaypoints, ConnectorDetection
-from cablebot_interfaces.srv import MoveToPose
+from cablebot_interfaces.msg import WorkspaceWaypoints, ConnectorDetection, GripperTelemetry
+from cablebot_interfaces.srv import GripperControl, MoveToPose
 from .sequence import Sequence
+
+# Stages that command the gripper or rely on it being healthy.
+GRIPPER_STAGES = ('open_gripper', 'approach', 'close_gripper', 'lift', 'move_fixture')
 
 class MissionController(Node):
     def __init__(self):
@@ -29,9 +32,12 @@ class MissionController(Node):
                         open_width=0.04, closed_width=0.0, grip_effort=10.0,
                         pregrasp_height=0.06, tcp_z_offset=0.0,
                         tool_quaternion=[1.0, 0.0, 0.0, 0.0],
-                        pickup_orientation_calibrated=False)
+                        pickup_orientation_calibrated=False,
+                        gripper_interface='action', gripper_telemetry_timeout=2.0)
         for key, value in defaults.items():
             self.declare_parameter(key, value)
+        if self.param('gripper_interface') not in ('action', 'service'):
+            raise ValueError('gripper_interface must be action or service')
         self.group = ReentrantCallbackGroup()
         self.sequence = Sequence()
         self.lock = threading.Lock()
@@ -43,6 +49,8 @@ class MissionController(Node):
         self.depth_after_ns = 0
         self.active_grip = None
         self.stop_future = None
+        self.gripper_telemetry = None
+        self.gripper_telemetry_time = 0.0
         self.status_pub = self.create_publisher(String, '/task_status', 10)
         self.create_subscription(WorkspaceWaypoints, '/workspace_waypoints',
                                  lambda msg: setattr(self, 'workspace', msg), 10,
@@ -55,6 +63,12 @@ class MissionController(Node):
         self.rearm = self.create_client(Trigger, '/motion/rearm', callback_group=self.group)
         self.payload = self.create_client(SetBool, '/motion/held_connector', callback_group=self.group)
         self.gripper = ActionClient(self, GripperCommand, '/gripper_command', callback_group=self.group)
+        self.gripper_control = self.create_client(GripperControl, '/gripper/control',
+                                                  callback_group=self.group)
+        self.gripper_stop = self.create_client(Trigger, '/gripper/stop', callback_group=self.group)
+        self.gripper_rearm = self.create_client(Trigger, '/gripper/rearm', callback_group=self.group)
+        self.create_subscription(GripperTelemetry, '/gripper/telemetry', self.on_gripper_telemetry,
+                                 10, callback_group=self.group)
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, self)
         self.create_service(Trigger, '/mission/next', self.next, callback_group=self.group)
@@ -151,6 +165,23 @@ class MissionController(Node):
                 handle.cancel_goal_async()
             self.active_grip = None
 
+    def on_gripper_telemetry(self, msg):
+        self.gripper_telemetry = msg
+        self.gripper_telemetry_time = time.monotonic()
+
+    def service_mode(self):
+        return self.param('gripper_interface') == 'service'
+
+    def check_gripper(self):
+        age = time.monotonic() - self.gripper_telemetry_time
+        if self.gripper_telemetry is None or age > self.param('gripper_telemetry_timeout'):
+            raise RuntimeError('Gripper telemetry missing or stale')
+        if self.gripper_telemetry.fault:
+            raise RuntimeError('Gripper fault: ' + self.gripper_telemetry.detail)
+
+    def command_gripper(self, command):
+        self.call(self.gripper_control, GripperControl.Request(command=command))
+
     def grasp_in_base(self, msg):
         # Full translation transform; pickup orientation is a calibrated fixed policy.
         pose = PoseStamped(header=copy.deepcopy(msg.header), pose=copy.deepcopy(msg.grasp_pose))
@@ -187,7 +218,9 @@ class MissionController(Node):
         if self.sequence.failed or self.cancel.is_set():
             raise RuntimeError('Mission stopped/failed; inspect state, then reset')
         if stage == 'complete':
-            return 'complete: connector remains held at fixture waypoint'
+            return 'complete: at fixture waypoint; connector hold is not monitored'
+        if self.service_mode() and stage in GRIPPER_STAGES:
+            self.check_gripper()
         if stage == 'observe_workspace':
             self.workspace_goal = self.observe('workspace')
             if self.workspace_goal.header.frame_id != self.param('frame'):
@@ -205,7 +238,10 @@ class MissionController(Node):
             self.grasp = self.grasp_in_base(msg)
             self.get_logger().info(f'Detected {msg.connector_type}')
         elif stage == 'open_gripper':
-            self.grip(self.param('open_width'))
+            if self.service_mode():
+                self.command_gripper('OPEN')
+            else:
+                self.grip(self.param('open_width'))
         elif stage == 'approach':
             if not self.param('pickup_orientation_calibrated'):
                 raise RuntimeError('Set pickup_orientation_calibrated after validating TCP/orientation')
@@ -214,7 +250,11 @@ class MissionController(Node):
             self.move_to(pre)
             self.move_to(self.grasp, cartesian=True)
         elif stage == 'close_gripper':
-            self.grip(self.param('closed_width'), require_object=True)
+            if self.service_mode():
+                self.command_gripper('CLOSE')
+                self.get_logger().warning('Open-loop CLOSE: cable grip is not verified')
+            else:
+                self.grip(self.param('closed_width'), require_object=True)
             self.call(self.payload, SetBool.Request(data=True))
         elif stage == 'lift':
             lift = copy.deepcopy(self.grasp)
@@ -234,6 +274,8 @@ class MissionController(Node):
             return
         if self.stop.service_is_ready():
             self.stop_future = self.stop.call_async(Trigger.Request())
+        if self.service_mode() and self.gripper_stop.service_is_ready():
+            self.gripper_stop.call_async(Trigger.Request())
         if self.active_grip is not None:
             self.active_grip.cancel_goal_async()
 
@@ -265,6 +307,8 @@ class MissionController(Node):
                 self.stop_future = None
             if self.rearm.service_is_ready():
                 self.call(self.rearm, Trigger.Request())
+            if self.service_mode() and self.gripper_rearm.service_is_ready():
+                self.call(self.gripper_rearm, Trigger.Request())
             self.sequence = Sequence()
             self.workspace_goal = self.grasp = None
             response.success = True
@@ -301,7 +345,7 @@ class MissionController(Node):
                 handle.publish_feedback(ExecuteTask.Feedback(stage=self.sequence.next_step))
                 self.perform()
             result.success = True
-            result.reason = 'Pickup and transfer complete; cable remains held'
+            result.reason = 'Pickup and transfer complete; cable hold is not monitored'
             handle.succeed()
         except Exception as ex:
             self.sequence.fail()

@@ -8,6 +8,7 @@ import time
 import tty
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/cablebot_gripper'))
+from cablebot_gripper.gripper_geometry import CLOSED_WIDTH_M, OPEN_WIDTH_M, width_to_angle_deg
 from cablebot_gripper.serial_transport import SerialTransport
 
 
@@ -83,6 +84,16 @@ class TransportTest(unittest.TestCase):
         self.wait_for(lambda: self.transport.error is not None)
         with self.assertRaisesRegex(RuntimeError, 'overflow'):
             self.transport.request(dict(cmd='OPEN'), 0.1)
+
+
+class GeometryTest(unittest.TestCase):
+    def test_hardcoded_widths_stay_in_bench_range(self):
+        self.assertAlmostEqual(width_to_angle_deg(CLOSED_WIDTH_M), 150.0)
+        self.assertAlmostEqual(width_to_angle_deg(OPEN_WIDTH_M), 35.41, places=2)
+        self.assertGreaterEqual(width_to_angle_deg(OPEN_WIDTH_M), 35.0)
+
+    def test_half_open_park_angle(self):
+        self.assertAlmostEqual(width_to_angle_deg(0.0209), 90.13, places=2)
 
 
 if __name__ == '__main__':

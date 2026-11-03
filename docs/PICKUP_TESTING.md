@@ -558,6 +558,10 @@ ros2 run cablebot_mission mission_controller --ros-args \
 
 Run `scripts/cablebot.sh next` once per stage. Inspect each pose and outcome. The close stage requires successful action completion with measured object contact (`stalled=true` under this project's protocol) and a successful collision-scene attachment. On any failure the mission requests stop and needs an explicit reset. Once the sequence is repeatable, use `scripts/cablebot.sh run` for the remaining stages.
 
+That contact requirement applies to the default `gripper_interface: action`. The central `bringup.yaml` selects `gripper_interface: service`, because current firmware rejects width `MOVE` commands. In service mode the mission sends OPEN/CLOSE through `/gripper/control`, fails on a gripper fault or stale `/gripper/telemetry`, sends `/gripper/stop` on mission stop and `/gripper/rearm` on mission reset. Serial operation also needs `command_enabled: true` and configured firmware. Call `/mission/reset` once before the first stage to arm the firmware; with `HOME_ON_STARTUP=true` that first rearm moves the servo to 90 degrees.
+
+**Service mode is open-loop.** Widths are hardcoded in `cablebot_gripper/gripper_geometry.py` (40 mm open = about 35.4 degrees, 0 mm closed = 150 degrees; 20 mm pitch diameter pinion, two racks). A successful CLOSE only means the command window finished: it does not confirm that a cable was gripped. The firmware also detaches servo PWM after each command window, so holding force during lift and transfer must be checked on the bench.
+
 The mission freezes the accepted workspace target pair and grasp for the current trial. Keep the table, cable and fixture stationary between manually stepped stages; reset/re-observe if they move. Current transfer monitoring checks command results and initial grip evidence; continuous grip-loss/tension monitoring is a later addition.
 
 ## 8. Independent testing terminals

@@ -50,6 +50,7 @@ mission_controller:
     pregrasp_height: 0.06
     open_width: 0.04
     closed_width: 0.0
+    gripper_interface: service  # Open-loop /gripper/control; firmware rejects width MOVE
     grip_effort: 10.0
     tool_quaternion: [1.0, 0.0, 0.0, 0.0]
 
@@ -70,9 +71,8 @@ gripper_controller:
     max_width: 0.05
     timeout: 3.0
     command_enabled: false  # High-level OPEN/CLOSE/HOME bench service
-    open_angle_deg: 180.0  # Sent over serial; set for measured mechanism travel
     use_ina219: true  # Sent to Teensy at serial startup; restart node to change
     require_current_contact: false  # CLOSE requires MCU heuristic evidence when enabled
-    close_angle_deg: 0.0   # Swap direction if required; MCU enforces its safe bounds
+    # OPEN/CLOSE angles derive from hardcoded widths in gripper_geometry.py.
     # HOME is fixed at 90 degrees in firmware.
     telemetry_timeout: 1.0

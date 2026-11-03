@@ -189,7 +189,7 @@ scripts/cablebot.sh gripper-serial \
 
 The angles above are examples; set them for your measured mechanism. Integrated
 bringup reads `gripper_controller.ros__parameters.open_angle_deg` and
-`close_angle_deg` from the central YAML. They default to 180.0/0.0 respectively.
+`close_angle_deg` from the central YAML. They default to about 35.4/150.0, derived from the hardcoded 40 mm/0 mm widths in `gripper_geometry.py`.
 You can also change them without reflashing; the next command uses the new value:
 
 ```bash
