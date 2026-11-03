@@ -58,11 +58,16 @@ class MissionController(Node):
                         insertion_velocity_scale=0.01,  # slow, position-only insertion
                         gripper_interface='action', gripper_telemetry_timeout=2.0,
                         # TCP position where the D435 looks for the cable (base_link).
-                        observation_position=[0.177, 0.25, 0.195])
+                        observation_position=[0.177, 0.25, 0.195],
+                        # detection: wait for /cable_pose. demo: fixed position, nothing observed.
+                        connector_source='detection',
+                        demo_connector_position=[0.25, 0.25, 0.005], demo_connector_type='usb_a')
         for key, value in defaults.items():
             self.declare_parameter(key, value)
         if self.param('gripper_interface') not in ('action', 'service'):
             raise ValueError('gripper_interface must be action or service')
+        if self.param('connector_source') not in ('detection', 'demo'):
+            raise ValueError('connector_source must be detection or demo')
         self.group = ReentrantCallbackGroup()
         self.sequence = Sequence()
         self.lock = threading.Lock()
@@ -202,6 +207,15 @@ class MissionController(Node):
             raise RuntimeError(f'No TCP transform: {ex}')
         tr, r = t.transform.translation, t.transform.rotation
         return (tr.x, tr.y, tr.z), q_normalise((r.x, r.y, r.z, r.w))
+
+    def demo_connector(self):
+        msg = ConnectorDetection()
+        msg.header.frame_id = self.param('frame')
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.connector_type = self.param('demo_connector_type')
+        msg.grasp_pose = make_pose(tuple(self.param('demo_connector_position')), (0.0, 0.0, 0.0, 1.0))
+        self.get_logger().warning('Using the fixed demo connector position; nothing was detected')
+        return msg
 
     def observation_pose(self):
         return make_pose(tuple(self.param('observation_position')),
@@ -356,7 +370,8 @@ class MissionController(Node):
             self.move_to(self.keep_orientation(self.observation_pose()))
             self.depth_after_ns = self.get_clock().now().nanoseconds
         elif stage == 'observe_depth':
-            msg = self.observe('connector', self.depth_after_ns)
+            msg = (self.demo_connector() if self.param('connector_source') == 'demo'
+                   else self.observe('connector', self.depth_after_ns))
             if msg.connector_type not in ('usb_a', 'rj45'):
                 raise RuntimeError('Unsupported connector type')
             self.grasp = self.grasp_in_base(msg)

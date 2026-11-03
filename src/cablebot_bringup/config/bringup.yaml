@@ -10,7 +10,7 @@ bringup:
     d435_serial: ''        # Empty = automatic; otherwise '_123456789' (quote it)
     d435_color_profile: '0,0,0'  # width,height,fps; 0,0,0 = driver default (needs USB 3)
     d435_depth_profile: '0,0,0'  # USB 2 link: colour '640,480,15', depth '480,270,15'
-    gripper_mode: disabled # disabled, mock (synthetic), or serial
+    gripper_mode: serial   # disabled, mock (synthetic), or serial
     gripper_serial: /dev/ttyACM0
 
     robot_mode: fake       # fake or real; real requires IP and extracted calibration
@@ -27,14 +27,14 @@ bringup:
     workcell_config: ''    # Empty = cablebot_description/config/workcell.yaml
     launch_webcam: false   # Webcam no longer used
     launch_d435: true
-    launch_perception: true
+    launch_perception: false  # Until /cable_pose detection is ready
     launch_gripper: true
     launch_mission: true
 
     tcp_link: auto         # auto = gripper_tcp with a tool, tool0 without
     execute: false
     scene_ready: false
-    pickup_orientation_calibrated: false
+    pickup_orientation_calibrated: true
     tcp_z_offset: 0.0
     pickup_config: ''     # Empty = use node settings in THIS file
     velocity_scale: ''    # Empty = motion_controller velocity/acceleration_scale below
@@ -59,6 +59,10 @@ mission_controller:
     # TCP position for D435 observation: camera centred over the demo cable (0.25, 0.25),
     # about 0.23 m above it at the home orientation. Inside the 0.2-0.256 m depth window.
     observation_position: [0.177, 0.25, 0.195]
+    # Fixed connector until detection is ready. z is the grip height, not the demo path's 0.02.
+    connector_source: demo  # detection = wait for /cable_pose
+    demo_connector_position: [0.25, 0.25, 0.005]
+    demo_connector_type: usb_a  # or rj45: selects the port and close width
     pregrasp_height: 0.06
     open_width: 0.032
     closed_width: 0.0
@@ -127,9 +131,9 @@ gripper_controller:
     baud_rate: 115200
     max_width: 0.05
     timeout: 3.0
-    command_enabled: false  # High-level OPEN/CLOSE/HOME bench service
+    command_enabled: true  # Required for mission OPEN/CLOSE and bench commands
     use_ina219: false  # INA219 not fitted; no current protection. Restart node to change
     require_current_contact: false  # CLOSE requires MCU heuristic evidence when enabled
     # OPEN/CLOSE angles derive from hardcoded widths in gripper_geometry.py.
-    # HOME is fixed at 90 degrees in firmware.
+    # HOME is the 0 mm start position: HOME_ANGLE_DEG in firmware.
     telemetry_timeout: 1.0

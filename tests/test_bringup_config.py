@@ -35,7 +35,7 @@ class BringupConfigTest(unittest.TestCase):
         context = self.load(path)
         settings = context.launch_configurations
         self.assertEqual(settings['execute'], 'false')
-        self.assertEqual(settings['gripper_mode'], 'disabled')
+        self.assertEqual(settings['gripper_mode'], 'serial')
         self.assertEqual(settings['pickup_config'], str(path))
         # Exercise the actual ROS parameter-file parser, including the bringup block.
         from rclpy.context import Context
@@ -44,7 +44,7 @@ class BringupConfigTest(unittest.TestCase):
         ros_context.shutdown()
         nodes = module('gripper').start(context)
         evaluated = evaluate_parameters(context, nodes[0]._Node__parameters)
-        self.assertEqual(evaluated[-1]['mode'], 'disabled')
+        self.assertEqual(evaluated[-1]['mode'], 'serial')
 
     def test_override_and_relative_paths(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -784,8 +784,8 @@ sensor. It selects the mode over serial; the INA219 may be present or absent.
 Flash the updated protocol once; subsequent mode changes require a node restart.
 The default `use_ina219:=true` requires a functioning sensor for motion. Configure calibrated servo pulse and
 angle endpoints, safe `MIN_GRIPPER_ANGLE_DEG` / `MAX_GRIPPER_ANGLE_DEG`, and
-`HOME_ANGLE_DEG=90` (assumed half-open) before enabling actuation.
-With firmware `HOME_ON_STARTUP=true`, the gripper commands 90° once after USB mode selection, explicit REARM and
+`HOME_ANGLE_DEG=150` (assumed closed, 0 mm) before enabling actuation.
+With firmware `HOME_ON_STARTUP=true`, the gripper commands 150° once after USB mode selection, explicit REARM and
 configuration/sensor checks pass. Firmware actuation enable controls
 this startup motion independently of ROS's service gate. Set it false for explicit
 HOME only. Wait for the startup command window before issuing service commands.

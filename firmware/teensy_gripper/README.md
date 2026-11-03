@@ -2,7 +2,7 @@
 
 Reference Arduino sketch for Teensy 4.1. ROS sends `OPEN`, `CLOSE`, `HOME`, `STOP`
 and `REARM` over USB serial. ROS supplies OPEN/CLOSE target angles; the Teensy owns calibrated pulse mapping,
-travel/electrical limits and command timing. HOME is fixed at 90 degrees. You can replace this sketch with your own Arduino code while
+travel/electrical limits and command timing. HOME is fixed at `HOME_ANGLE_DEG` (150 degrees, assumed 0 mm). You can replace this sketch with your own Arduino code while
 keeping the JSON contract below. No new ROS package is needed. Optional current-based
 contact detection is available for CLOSE, separately from verified cable retention.
 
@@ -49,8 +49,8 @@ In `gripper_config.h`:
    `MAX_GRIPPER_ANGLE_DEG` to the mechanism's safe travel within that servo range.
    OPEN/CLOSE targets now come from the serial `angle_deg` field, selected by ROS
    `open_angle_deg` / `close_angle_deg` parameters. Firmware rejects missing,
-   nonnumeric, nonfinite and out-of-bounds targets. The fixed `HOME_ANGLE_DEG=90`
-   assumes approximately half-open; the firmware travel bounds must include 90.
+   nonnumeric, nonfinite and out-of-bounds targets. The fixed `HOME_ANGLE_DEG=150`
+   assumes fully closed; the firmware travel bounds must include it.
    Pulse conversion uses the calibrated servo range, not the narrower gripper
    travel. For a 270° servo, 90° is not the midpoint of its electrical travel.
 3. Set supply bounds and `MAX_CURRENT_A` from measured operation and component
@@ -101,7 +101,7 @@ values, `shunt_verified=false` and an explicit OPEN LOOP detail. That is intenti
 absence of measurements, not stale communication. A disconnected serial link
 still triggers the host watchdog. This mode provides timed open-loop closure,
 not confirmed gripping or guaranteed holding during carry; it does not enable the
-mission's measured-width action. HOME commands the assumed 90° half-open reference.
+mission's measured-width action. HOME commands the assumed 150° closed reference.
 
 The breakout's fitted shunt is the resistor used by this code; do **not** add a
 second shunt. Check its marking/specification (`R100` means 0.1 ohm) and rating,
@@ -109,7 +109,7 @@ then set `SHUNT_OHMS` accordingly when INA219 mode is enabled. Different breakou
 can use different resistances or power ratings.
 
 Defaults permit telemetry but refuse actuation. After calibration and explicit
-`ACTUATION_ENABLED=true`, `HOME_ON_STARTUP=true` commands 90° once after host
+`ACTUATION_ENABLED=true`, `HOME_ON_STARTUP=true` commands 150° once after host
 sensor selection, explicit REARM and readiness checks. This startup motion is controlled by firmware,
 independently of ROS's `command_enabled` service gate. Set `HOME_ON_STARTUP=false`
 to require an explicit HOME command instead. A valid explicit OPEN/CLOSE/HOME
@@ -150,7 +150,7 @@ text into this stream. Telemetry and replies may interleave.
 
 Every new USB session must first select `SET_SENSOR_MODE` and explicitly REARM
 before movement. The selection acknowledgement reports the selected mode, not
-calibration or successful physical I2C measurements. OPEN/CLOSE require `angle_deg`. HOME omits it and always targets 90°; supplying
+calibration or successful physical I2C measurements. OPEN/CLOSE require `angle_deg`. HOME omits it and always targets `HOME_ANGLE_DEG`; supplying
 an angle with HOME is rejected. Old angle-free OPEN/CLOSE senders must be updated
 alongside this firmware. Only one command runs at once. Send completion after the command window ends;
 `ok:true` without `completed:true` is insufficient for the ROS high-level service.
@@ -172,7 +172,7 @@ after the configured duration. **Detaching PWM does not disconnect external powe
 or guarantee the physical behaviour of the servo.** No continuous holding force
 is guaranteed; do not use these timed commands for autonomous carry.
 
-`HOME` commands the pulse corresponding to 90°; there is no limit switch/encoder,
+`HOME` commands the pulse corresponding to `HOME_ANGLE_DEG`; there is no limit switch/encoder,
 so it is not measured homing. `CLOSE` completion/current rise is not proof of grip.
 The sketch explicitly rejects the legacy `MOVE` jaw-width command: it cannot
 supply measured width or confirmed retention with the currently described sensors.

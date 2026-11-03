@@ -491,3 +491,11 @@ camera availability or working Teensy motor firmware. Record hardware testing se
 - `/cable_pose` detection remains to be implemented by the team, so a real mission stops at `observe_depth` without a detector or explicit synthetic `mock_backend -p serve_motion:=false`.
 - Passed on macOS without ROS: Python compilation of changed files, seven transport/geometry tests, native firmware policy harness, ten pickup unit tests and `git diff --check`.
 - Not run: interface rebuild, ROS-graph tests, planning to the observation pose, Teensy compilation and all hardware.
+
+
+### 2026-11-03 — Firmware configured, 0 mm start position, demo connector source
+
+- At the user's request: firmware actuation on, 544-2400 us pulses, 35-150 degree limits and `HOME_ANGLE_DEG` 150 (0 mm start). With `HOME_ON_STARTUP` true, the first REARM closes the jaws. The pulse range is unconfirmed and the angle limits come from the prototype, not the rebuilt gripper.
+- Added mission `connector_source` (default `detection`). Central YAML selects `demo`: `observe_depth` uses a fixed USB-A position [0.25, 0.25, 0.005] and observes nothing. Central YAML also sets `gripper_mode: serial`, `command_enabled: true`, `pickup_orientation_calibrated: true` (asserted by the user's instruction, not validated) and `launch_perception: false`. `execute` and `scene_ready` stay false, and `robot_mode` stays fake. Without a Teensy, the gripper node will fail at startup in default `pickup`.
+- Passed on macOS without ROS: Python compilation of changed files, seven transport/geometry tests, native firmware policy harness, four calibration tests, ten pickup unit tests, a check that all commanded angles are within limits, YAML parsing and `git diff --check`.
+- Not run: ROS build, ROS-graph tests, Teensy compilation or upload, and all hardware.

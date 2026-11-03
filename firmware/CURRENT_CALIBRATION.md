@@ -13,7 +13,7 @@ current from the servo's torque label, or write/flash firmware settings.
 
 - Stop the ROS gripper node, Arduino Serial Monitor and all other serial owners.
 - Set firmware `HOME_ON_STARTUP=false` before motion trials: an explicit REARM
-  could otherwise trigger the pending 90-degree startup home before your trial.
+  could otherwise trigger the pending startup home before your trial.
   Idle recording never rearms, so mode selection alone cannot start homing.
   This script does not change the firmware homing setting.
 - Configure the actual shunt resistance (`R100` = 0.1 ohm), and

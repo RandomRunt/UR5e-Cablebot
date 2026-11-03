@@ -13,16 +13,16 @@ constexpr bool SHUNT_VERIFIED = false;
 // Boot performs no I2C reads and permits no motion until selection and REARM.
 // Fill from the exact servo model, unloaded mechanism trials and PSU ratings.
 // No servo pulses are sent until the configuration is explicitly enabled.
-constexpr bool ACTUATION_ENABLED = false;
-constexpr uint16_t MIN_PULSE_US = 0;
-constexpr uint16_t MAX_PULSE_US = 0;
+constexpr bool ACTUATION_ENABLED = true;
+constexpr uint16_t MIN_PULSE_US = 544;  // Servo library default range; confirm
+constexpr uint16_t MAX_PULSE_US = 2400;
 // Pulse endpoints above correspond to these calibrated servo angles.
 // Degrees are command coordinates, never measured angle or jaw position.
 constexpr float SERVO_MIN_ANGLE_DEG = 0.0f;
 constexpr float SERVO_MAX_ANGLE_DEG = 180.0f;  // Set exact servo travel (e.g. 270).
-constexpr float MIN_GRIPPER_ANGLE_DEG = 0.0f;
-constexpr float MAX_GRIPPER_ANGLE_DEG = 180.0f;
-constexpr float HOME_ANGLE_DEG = 90.0f; // Assumed half-open, not measured homing.
+constexpr float MIN_GRIPPER_ANGLE_DEG = 35.0f;  // Prototype bench range; recheck on rebuilt gripper
+constexpr float MAX_GRIPPER_ANGLE_DEG = 150.0f;
+constexpr float HOME_ANGLE_DEG = 150.0f; // Start position: assumed closed (0 mm), not measured homing.
 // After host mode selection and explicit REARM, initialise to HOME once.
 constexpr bool HOME_ON_STARTUP = true;
 constexpr uint32_t COMMAND_MS = 1000;

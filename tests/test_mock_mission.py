@@ -124,4 +124,16 @@ class ServiceMission(MockMission):
         self.assertNotEqual(result.returncode,0)
         self.assertIn('gripper_interface must be',result.stderr)
 
+class DemoConnectorMission(MockMission):
+    """Fixed demo connector: no observation is needed at observe_depth."""
+    mission_args=['-p','gripper_interface:=service','-p','connector_source:=demo']
+
+    def test_steps_full_run_failure_and_cancel(self):
+        from cablebot_mission.sequence import STEPS
+        self.parameter('mock_backend','publish_observations',False)
+        for stage in STEPS:
+            result=self.trigger('/mission/next')
+            self.assertTrue(result.success,result.message)
+            self.assertIn(stage+' succeeded',result.message)
+
 if __name__=='__main__': unittest.main()

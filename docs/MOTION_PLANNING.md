@@ -218,7 +218,7 @@ scripts/cablebot.sh next                                                        
 plug entering the port. The grey cable model drawn at `cable_pick` doesn't move; it
 belongs to the demo path.
 
-**No webcam (2026-11-03).** `move_cable` goes to `observation_position` (default TCP [0.177, 0.25, 0.195]), which centres the D435 about 0.23 m above the demo cable at [0.25, 0.25]. `close_gripper` uses a per-connector width: USB 14.5 mm (about 108.5 degrees), RJ45 10 mm (about 121.4 degrees). `/cable_pose` detection is not finished, so a real run needs a detector or the explicit synthetic `mock_backend -p serve_motion:=false`.
+**No webcam (2026-11-03).** `move_cable` goes to `observation_position` (default TCP [0.177, 0.25, 0.195]), which centres the D435 about 0.23 m above the demo cable at [0.25, 0.25]. `close_gripper` uses a per-connector width: USB 14.5 mm (about 108.5 degrees), RJ45 10 mm (about 121.4 degrees). `/cable_pose` detection is not finished, so `bringup.yaml` sets `connector_source: demo`: `observe_depth` uses the fixed `demo_connector_position` and `demo_connector_type` without observing anything. Place the connector there. Set `connector_source: detection` once detection is ready.
 
 ## 2. What RViz shows
 
