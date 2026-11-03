@@ -1,0 +1,23 @@
+Startup Codes
+
+Terminal 1
+
+cd ~/cablebot_ws && source scripts/env.sh
+WEB=$(v4l2-ctl --list-devices | grep -A1 LifeCam | sed -n 2p | xargs); echo "webcam: $WEB"
+scripts/cablebot.sh pickup bringup_config:=$PWD/config/local/bringup.yaml \
+  launch_webcam:=true webcam_device:=$WEB launch_d435:=false \
+  launch_perception:=false launch_gripper:=false launch_mission:=false \
+  execute:=true scene_ready:=true
+
+
+Terminal 2
+
+cd ~/cablebot_ws && source scripts/env.sh
+ros2 launch cablebot_bringup d435.launch.py
+
+
+Terminal 3
+
+cd ~/cablebot_ws && source scripts/env.sh
+scripts/cablebot.sh home-move
+scripts/cablebot.sh demo -p execute:=true -p confirm:=true

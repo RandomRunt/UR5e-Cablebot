@@ -1,0 +1,116 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <!-- PC, backplate, port and cable frames from config/workcell.yaml.
+       Visual only: the same boxes are applied to MoveIt as WORLD collision objects
+       by the scene loader, exactly like the table, so they never enter the robot's
+       self-collision matrix. -->
+  <xacro:macro name="cablebot_workcell" params="config show_cable:=true">
+    <xacro:property name="w" value="${xacro.load_yaml(config)}"/>
+    <xacro:property name="pc" value="${w['pc_case']}"/>
+    <xacro:property name="bp" value="${w['backplate']}"/>
+    <xacro:property name="cp" value="${w['cable_pick']}"/>
+
+    <link name="pc_case_link">
+      <visual>
+        <geometry><box size="${' '.join(map(str, pc['size']))}"/></geometry>
+        <material name="pc_case_black"><color rgba="${' '.join(map(str, pc['color']))}"/></material>
+      </visual>
+    </link>
+    <joint name="pc_case_joint" type="fixed">
+      <parent link="${w['frame_id']}"/><child link="pc_case_link"/>
+      <origin xyz="${' '.join(map(str, pc['xyz']))}" rpy="${' '.join(map(str, pc['rpy']))}"/>
+    </joint>
+
+    <link name="pc_backplate">
+      <visual>
+        <origin xyz="0 0 ${bp['size'][2] / 2.0}"/>
+        <geometry><box size="${' '.join(map(str, bp['size']))}"/></geometry>
+        <material name="pc_backplate_silver"><color rgba="${' '.join(map(str, bp['color']))}"/></material>
+      </visual>
+    </link>
+    <joint name="pc_backplate_joint" type="fixed">
+      <parent link="${w['frame_id']}"/><child link="pc_backplate"/>
+      <origin xyz="${' '.join(map(str, bp['xyz']))}" rpy="${' '.join(map(str, bp['rpy']))}"/>
+    </joint>
+
+    <xacro:macro name="port" params="items">
+      <xacro:if value="${items}">
+        <xacro:property name="p" value="${items[0]}"/>
+        <link name="${p['name']}">
+          <!-- Dark opening drawn 1 mm proud of the plate so it is visible. -->
+          <visual>
+            <origin xyz="0 0 -0.001"/>
+            <geometry><box size="${p['opening'][0]} ${p['opening'][1]} 0.002"/></geometry>
+            <material name="port_opening_${p['type']}"><color rgba="0.05 0.05 0.05 1.0"/></material>
+          </visual>
+        </link>
+        <joint name="${p['name']}_joint" type="fixed">
+          <parent link="pc_backplate"/><child link="${p['name']}"/>
+          <origin xyz="${' '.join(map(str, p['xyz']))}" rpy="${' '.join(map(str, p['rpy']))}"/>
+        </joint>
+        <xacro:port items="${items[1:]}"/>
+      </xacro:if>
+    </xacro:macro>
+    <xacro:port items="${w['ports']}"/>
+
+    <!-- Calibrated camera mounts only (see workcell.yaml cameras). -->
+    <xacro:macro name="camera" params="items">
+      <xacro:if value="${items}">
+        <xacro:property name="c" value="${items[0]}"/>
+        <xacro:if value="${c['calibrated']}">
+          <link name="${c['name']}">
+            <!-- Optional camera body collision (e.g. a D435 on the gripper). -->
+            <xacro:if value="${'collision' in c}">
+              <collision>
+                <origin xyz="${' '.join(map(str, c['collision']['xyz']))}"/>
+                <geometry><box size="${' '.join(map(str, c['collision']['size']))}"/></geometry>
+              </collision>
+              <visual>
+                <origin xyz="${' '.join(map(str, c['collision']['xyz']))}"/>
+                <geometry><box size="${' '.join(map(str, c['collision']['size']))}"/></geometry>
+                <material name="${c['name']}_body"><color rgba="0.25 0.25 0.28 1.0"/></material>
+              </visual>
+            </xacro:if>
+          </link>
+          <joint name="${c['name']}_mount_joint" type="fixed">
+            <parent link="${c['parent']}"/><child link="${c['name']}"/>
+            <origin xyz="${' '.join(map(str, c['xyz']))}" rpy="${' '.join(map(str, c['rpy']))}"/>
+          </joint>
+        </xacro:if>
+        <xacro:camera items="${items[1:]}"/>
+      </xacro:if>
+    </xacro:macro>
+    <xacro:camera items="${w.get('cameras', [])}"/>
+
+    <!-- Representative cable on the table (USB-A plug + short lead). -->
+    <link name="${cp['name']}">
+      <xacro:if value="${show_cable}">
+        <!-- Origin = grasp centre on the plug body. Plug metal points along -x. -->
+        <visual>
+          <geometry><box size="0.032 0.018 0.009"/></geometry>
+          <material name="usb_plug_body"><color rgba="0.1 0.1 0.1 1.0"/></material>
+        </visual>
+        <visual>
+          <origin xyz="-0.022 0 0"/>
+          <geometry><box size="0.012 0.0125 0.0045"/></geometry>
+          <material name="usb_plug_metal"><color rgba="0.8 0.8 0.82 1.0"/></material>
+        </visual>
+        <visual>
+          <origin xyz="0.096 0 0" rpy="0 1.5707963267949 0"/>
+          <geometry><cylinder radius="0.002" length="0.16"/></geometry>
+          <material name="usb_cable"><color rgba="0.1 0.1 0.1 1.0"/></material>
+        </visual>
+        <!-- Cable holder: keeps the plug clear of the table for the jaws. -->
+        <visual>
+          <origin xyz="0 0 ${-(cp['xyz'][2] + 0.0045) / 2.0}"/>
+          <geometry><box size="0.030 0.030 ${cp['xyz'][2] - 0.0045}"/></geometry>
+          <material name="cable_holder"><color rgba="0.2 0.45 0.8 0.8"/></material>
+        </visual>
+      </xacro:if>
+    </link>
+    <joint name="${cp['name']}_joint" type="fixed">
+      <parent link="${w['frame_id']}"/><child link="${cp['name']}"/>
+      <origin xyz="${' '.join(map(str, cp['xyz']))}" rpy="${' '.join(map(str, cp['rpy']))}"/>
+    </joint>
+  </xacro:macro>
+</robot>

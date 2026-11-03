@@ -1,0 +1,37 @@
+# Capture latched TF even when recording starts after the camera/robot drivers.
+/tf_static:
+  reliability: reliable
+  durability: transient_local
+  history: keep_all
+
+# Match sensor-data publishers, including V4L2 best-effort camera streams.
+/webcam/image_raw:
+  reliability: best_effort
+  durability: volatile
+  history: keep_last
+  depth: 10
+/webcam/camera_info:
+  reliability: best_effort
+  durability: volatile
+  history: keep_last
+  depth: 10
+/camera/camera/color/image_raw:
+  reliability: best_effort
+  durability: volatile
+  history: keep_last
+  depth: 10
+/camera/camera/color/camera_info:
+  reliability: best_effort
+  durability: volatile
+  history: keep_last
+  depth: 10
+/camera/camera/aligned_depth_to_color/image_raw:
+  reliability: best_effort
+  durability: volatile
+  history: keep_last
+  depth: 10
+/camera/camera/aligned_depth_to_color/camera_info:
+  reliability: best_effort
+  durability: volatile
+  history: keep_last
+  depth: 10

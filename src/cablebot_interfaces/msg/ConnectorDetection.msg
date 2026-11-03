@@ -1,0 +1,7 @@
+std_msgs/Header header
+string connector_id
+string connector_type
+geometry_msgs/Pose connector_pose
+geometry_msgs/Pose grasp_pose
+float32 confidence
+bool orientation_resolved

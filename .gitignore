@@ -1,0 +1,23 @@
+build/
+install/
+log/
+__pycache__/
+*.py[cod]
+*.egg-info/
+config/local/
+.roslog/
+
+recordings/
+
+# ROS 1/2 recordings, including bags saved outside recordings/.
+*.bag
+*.bag.active
+*.db3
+*.db3-shm
+*.db3-wal
+*.mcap
+rosbag2_*/
+build/
+install/
+log/
+__pycache__/

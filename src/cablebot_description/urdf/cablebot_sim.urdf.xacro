@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="$(arg name)">
+  <!-- Legacy wrapper: UR5e + reference table, no tool, no workcell. -->
+  <xacro:arg name="end_effector" default="none"/>
+  <xacro:arg name="workcell" default="false"/>
+  <xacro:include filename="cablebot.urdf.xacro"/>
+</robot>

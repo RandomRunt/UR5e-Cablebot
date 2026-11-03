@@ -1,0 +1,40 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>cablebot_bringup</name><version>0.0.0</version>
+  <description>Cablebot launch, configuration, recording and mock integration.</description>
+  <maintainer email="cablebot@example.com">Cablebot team</maintainer>
+  <license>MIT</license>
+  <buildtool_depend>ament_python</buildtool_depend>
+  <depend>launch</depend>
+  <depend>launch_ros</depend>
+  <depend>cablebot_perception</depend>
+  <depend>cablebot_mission</depend>
+  <depend>cablebot_motion</depend>
+  <exec_depend>cablebot_description</exec_depend>
+  <exec_depend>moveit_msgs</exec_depend>
+  <exec_depend>shape_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>visualization_msgs</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>moveit_ros_visualization</exec_depend>
+  <depend>cablebot_gripper</depend>
+  <depend>rclpy</depend>
+  <depend>std_srvs</depend>
+  <depend>cablebot_interfaces</depend>
+  <depend>ament_index_python</depend>
+  <depend>python3-yaml</depend>
+  <exec_depend>v4l2_camera</exec_depend>
+  <exec_depend>realsense2_camera</exec_depend>
+  <exec_depend>ur_robot_driver</exec_depend>
+  <exec_depend>ur_description</exec_depend>
+  <exec_depend>ur_moveit_config</exec_depend>
+  <exec_depend>moveit_ros_move_group</exec_depend>
+  <exec_depend>pilz_industrial_motion_planner</exec_depend>
+  <exec_depend>moveit_simple_controller_manager</exec_depend>
+  <exec_depend>rviz2</exec_depend>
+  <exec_depend>xacro</exec_depend>
+  <exec_depend>ros2bag</exec_depend>
+  <exec_depend>rosbag2_transport</exec_depend>
+  <exec_depend>rosbag2_storage_default_plugins</exec_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>
