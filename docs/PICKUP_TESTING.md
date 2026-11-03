@@ -618,7 +618,7 @@ source scripts/env.sh
 /usr/bin/python3 tests/test_gripper_firmware_policy.py  # native policy, not Teensy compilation
 ```
 
-Unit tests cover stage progression, marker localisation, table projection, RGB-D classification/deprojection, invalid depth and ambiguity. The ROS integration test starts mock nodes only in ROS domain 87, checks all fourteen manual stages, a full action run, independent gripper control, injected motion failure, cancellation and missing observations. It shuts down its processes afterwards. The serial test uses a pseudo-terminal in ROS domain 88 to verify matching request IDs, open/close feedback and timeout/STOP behaviour without a Teensy. These tests do not validate physical calibration, actual MoveIt paths or Teensy firmware.
+Unit tests cover stage progression, marker localisation, table projection, RGB-D classification/deprojection, invalid depth and ambiguity. The ROS integration test starts mock nodes only in ROS domain 87, checks all thirteen manual stages, a full action run, independent gripper control, injected motion failure, cancellation and missing observations. It shuts down its processes afterwards. The serial test uses a pseudo-terminal in ROS domain 88 to verify matching request IDs, open/close feedback and timeout/STOP behaviour without a Teensy. These tests do not validate physical calibration, actual MoveIt paths or Teensy firmware.
 
 ## Black cable / black fixture observation
 
@@ -757,9 +757,8 @@ not RViz screenshots, parameter files or `/mission/next` service request/results
 `/task_status` stores the current stage/failure flags, not numeric move targets.
 Copy the central YAML/calibration files alongside the bag for reproducibility.
 
-The mission stays at `observe_workspace` until stepped. With measured table
-calibration, `scripts/cablebot.sh next` can accept the workspace observation;
-the next stage requests motion and is rejected in capture mode. Do not run the
+The mission stays at `home` until stepped. `scripts/cablebot.sh next` requests
+motion, which is rejected in capture mode. Do not run the
 full mission to collect stationary perception data. Depth perception publishes
 independently of mission progression and does not require camera-to-base TF.
 

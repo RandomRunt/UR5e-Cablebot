@@ -1,6 +1,9 @@
 # High-level Teensy command: OPEN, CLOSE or HOME. STOP uses /gripper/stop.
 # Success means MCU command completion, not measured position or confirmed grasp.
 string command
+# Optional, CLOSE only: usb_a or rj45 selects that connector's close width.
+# Empty = close to the default fully closed angle.
+string connector_type
 ---
 bool success
 string reason

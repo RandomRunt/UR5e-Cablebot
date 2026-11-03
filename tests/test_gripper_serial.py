@@ -160,6 +160,12 @@ class SerialGripper(unittest.TestCase):
                     self.assertTrue(reply.current_contact_detected)
                 else:
                     self.assertFalse(reply.current_contact_detected)
+            # A connector type selects its own close width over the default angle.
+            reply=wait(control.call_async(GripperControl.Request(command='CLOSE',connector_type='rj45')))
+            self.assertTrue(reply.success,reply.reason)
+            packet = next(c for c in reversed(commands) if c['cmd'] == 'CLOSE')
+            self.assertAlmostEqual(packet['angle_deg'], 121.35, places=2)
+            self.assertFalse(wait(control.call_async(GripperControl.Request(command='CLOSE',connector_type='hdmi'))).success)
             if use_ina219:
                 self.assertTrue(wait(control.call_async(GripperControl.Request(command='CLOSE'))).success)
                 end=time.monotonic()+2

@@ -23,7 +23,7 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger, SetBool
 from tf2_ros import Buffer, TransformListener
 from cablebot_interfaces.action import ExecuteTask
-from cablebot_interfaces.msg import WorkspaceWaypoints, ConnectorDetection, GripperTelemetry
+from cablebot_interfaces.msg import ConnectorDetection, GripperTelemetry
 from cablebot_interfaces.srv import GripperControl, MoveToNamed, MoveToPose
 from .geometry import (make_pose, pick_tool_q, plug_tip_yaw, port_tcp_pose, q_from_rpy, q_multiply,
                        q_normalise)
@@ -56,7 +56,9 @@ class MissionController(Node):
                         insertion_depth=0.010,      # m, tip below port opening when seated
                         retreat_height=0.03,        # m, straight up after release
                         insertion_velocity_scale=0.01,  # slow, position-only insertion
-                        gripper_interface='action', gripper_telemetry_timeout=2.0)
+                        gripper_interface='action', gripper_telemetry_timeout=2.0,
+                        # TCP position where the D435 looks for the cable (base_link).
+                        observation_position=[0.177, 0.25, 0.195])
         for key, value in defaults.items():
             self.declare_parameter(key, value)
         if self.param('gripper_interface') not in ('action', 'service'):
@@ -65,9 +67,7 @@ class MissionController(Node):
         self.sequence = Sequence()
         self.lock = threading.Lock()
         self.cancel = threading.Event()
-        self.workspace = None
         self.connector = None
-        self.workspace_goal = None
         self.grasp = None
         self.grasp_flipped = False  # plug tip along +tool x (gripper turned 180 deg)
         self.depth_after_ns = 0
@@ -76,9 +76,6 @@ class MissionController(Node):
         self.gripper_telemetry = None
         self.gripper_telemetry_time = 0.0
         self.status_pub = self.create_publisher(String, '/task_status', 10)
-        self.create_subscription(WorkspaceWaypoints, '/workspace_waypoints',
-                                 lambda msg: setattr(self, 'workspace', msg), 10,
-                                 callback_group=self.group)
         self.create_subscription(ConnectorDetection, '/cable_pose',
                                  lambda msg: setattr(self, 'connector', msg), 10,
                                  callback_group=self.group)
@@ -206,6 +203,10 @@ class MissionController(Node):
         tr, r = t.transform.translation, t.transform.rotation
         return (tr.x, tr.y, tr.z), q_normalise((r.x, r.y, r.z, r.w))
 
+    def observation_pose(self):
+        return make_pose(tuple(self.param('observation_position')),
+                         q_normalise(tuple(self.param('tool_quaternion'))))
+
     def keep_orientation(self, waypoint):
         """Target at the waypoint position with the gripper's CURRENT orientation.
 
@@ -269,8 +270,9 @@ class MissionController(Node):
         if self.gripper_telemetry.fault:
             raise RuntimeError('Gripper fault: ' + self.gripper_telemetry.detail)
 
-    def command_gripper(self, command):
-        self.call(self.gripper_control, GripperControl.Request(command=command))
+    def command_gripper(self, command, connector_type=''):
+        self.call(self.gripper_control,
+                  GripperControl.Request(command=command, connector_type=connector_type))
 
     def grasp_in_base(self, msg):
         # Full translation transform; pickup orientation is a calibrated fixed policy.
@@ -350,19 +352,13 @@ class MissionController(Node):
         if stage == 'home':
             if self.param('start_home'):
                 self.call(self.named, MoveToNamed.Request(name='home', execute=True))
-        elif stage == 'observe_workspace':
-            self.workspace_goal = self.observe('workspace')
-            if self.workspace_goal.header.frame_id != self.param('frame'):
-                raise RuntimeError('Workspace waypoints must already be in mission frame')
         elif stage == 'move_cable':
-            self.move_to(self.keep_orientation(self.workspace_goal.waypoint_1))
+            self.move_to(self.keep_orientation(self.observation_pose()))
             self.depth_after_ns = self.get_clock().now().nanoseconds
         elif stage == 'observe_depth':
             msg = self.observe('connector', self.depth_after_ns)
             if msg.connector_type not in ('usb_a', 'rj45'):
                 raise RuntimeError('Unsupported connector type')
-            if msg.connector_id != self.workspace_goal.cable_id:
-                raise RuntimeError('Depth connector ID differs from selected workspace cable')
             self.grasp = self.grasp_in_base(msg)
             self.connector_type = msg.connector_type
             self.get_logger().info(f'Detected {msg.connector_type}')
@@ -380,7 +376,7 @@ class MissionController(Node):
             self.move_to(self.grasp, cartesian=True)
         elif stage == 'close_gripper':
             if self.service_mode():
-                self.command_gripper('CLOSE')
+                self.command_gripper('CLOSE', self.connector_type)
                 self.get_logger().warning('Open-loop CLOSE: cable grip is not verified')
             else:
                 self.grip(self.param('closed_width'), require_object=True)
@@ -389,7 +385,7 @@ class MissionController(Node):
             lift = copy.deepcopy(self.grasp)
             lift.pose.position.z += self.param('pregrasp_height')
             self.move_to(lift, cartesian=True)
-            self.move_to(self.keep_orientation(self.workspace_goal.waypoint_1))
+            self.move_to(self.keep_orientation(self.observation_pose()))
         elif stage == 'move_fixture':
             # Turn the gripper horizontal (insertion orientation) during this high
             # transfer, so it never re-orients next to the port box.
@@ -480,7 +476,7 @@ class MissionController(Node):
             if self.service_mode() and self.gripper_rearm.service_is_ready():
                 self.call(self.gripper_rearm, Trigger.Request())
             self.sequence = Sequence()
-            self.workspace_goal = self.grasp = self.seated = self.connector_type = None
+            self.grasp = self.seated = self.connector_type = None
             response.success = True
             response.message = 'Sequence reset; motion latch rearmed; robot/grip/payload state unchanged'
         except Exception as ex:
@@ -523,7 +519,7 @@ class MissionController(Node):
                     self.perform()
                 except RuntimeError as ex:
                     # Repeat mode ends cleanly when no further cable is observed.
-                    if (stage == 'observe_workspace' and self.sequence.cycle > 0
+                    if (stage == 'observe_depth' and self.sequence.cycle > 0
                             and 'No fresh' in str(ex)):
                         self.sequence.index = len(STEPS)
                         break

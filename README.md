@@ -46,7 +46,7 @@ source /opt/ros/humble/setup.bash
 PYTHONNOUSERSITE=1 colcon build --symlink-install
 source scripts/env.sh
 scripts/cablebot.sh mock       # terminal 1: synthetic observations/hardware
-scripts/cablebot.sh next       # terminal 2: one stage; repeat fourteen times
+scripts/cablebot.sh next       # terminal 2: one stage; repeat thirteen times
 ```
 
 When upgrading an existing checkout, use a clean Humble terminal and move old `build/`, `install/` and `log/` directories outside the workspace before rebuilding. Old generated package indexes can retain removed names. Do not source an old workspace overlay before the migration build. Local `config/local/*.yaml` node parameters remain compatible.

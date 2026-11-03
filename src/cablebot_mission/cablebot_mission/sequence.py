@@ -1,14 +1,14 @@
 """Small, ROS-independent step sequencer. Failures never advance the stage.
 
 Full cycle for one cable (see docs/MOTION_PLANNING.md "Mission cycle"):
-home -> webcam waypoints -> waypoint 1 -> depth type/grasp -> grip -> back to
-waypoint 1 -> waypoint 2 -> rotate TCP above the URDF port -> insert -> release
--> up and back to waypoint 2 -> home. `restart()` begins the next cable.
+home -> observation pose -> depth type/grasp -> grip -> back to the observation
+pose -> rotate TCP above the URDF port -> insert -> release -> up and back above
+the port -> home. `restart()` begins the next cable.
 """
-STEPS = ('home', 'observe_workspace', 'move_cable', 'observe_depth', 'open_gripper',
+STEPS = ('home', 'move_cable', 'observe_depth', 'open_gripper',
          'approach', 'close_gripper', 'lift', 'move_fixture', 'pre_insert', 'insert',
          'release', 'retreat', 'return_home')
-NEXT_CABLE = STEPS.index('observe_workspace')
+NEXT_CABLE = STEPS.index('move_cable')
 
 
 class Sequence:

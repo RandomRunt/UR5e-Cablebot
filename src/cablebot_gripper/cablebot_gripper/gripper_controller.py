@@ -15,7 +15,7 @@ from cablebot_interfaces.msg import GripperState, GripperTelemetry
 from cablebot_interfaces.srv import GripperControl
 from std_srvs.srv import Trigger
 from rcl_interfaces.msg import ParameterDescriptor
-from .gripper_geometry import CLOSED_WIDTH_M, OPEN_WIDTH_M, width_to_angle_deg
+from .gripper_geometry import CLOSE_WIDTHS_M, CLOSED_WIDTH_M, OPEN_WIDTH_M, width_to_angle_deg
 from .serial_transport import SerialTransport
 
 class GripperController(Node):
@@ -155,6 +155,10 @@ class GripperController(Node):
                 pass
 
     def control(self, request, response):
+        connector = request.connector_type.strip()
+        if connector and connector not in CLOSE_WIDTHS_M:
+            response.reason = 'Unknown connector_type: ' + connector
+            return response
         if self.mode == 'mock':
             response.success = request.command.upper().strip() in ('OPEN', 'CLOSE', 'HOME')
             response.reason = ('MOCK command; no hardware' if response.success
@@ -177,6 +181,8 @@ class GripperController(Node):
             payload = dict(cmd=command)
             if command in ('OPEN', 'CLOSE'):
                 angle = self.get_parameter(command.lower() + '_angle_deg').value
+                if command == 'CLOSE' and connector:
+                    angle = width_to_angle_deg(CLOSE_WIDTHS_M[connector])
                 if isinstance(angle, bool) or not isinstance(angle, (int, float)) or not math.isfinite(angle) or angle < 0:
                     response.reason = 'Servo angle must be a finite nonnegative number of degrees'
                     return response

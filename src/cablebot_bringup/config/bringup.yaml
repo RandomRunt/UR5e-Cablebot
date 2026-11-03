@@ -56,6 +56,9 @@ cable_pose_estimator:
 
 mission_controller:
   ros__parameters:
+    # TCP position for D435 observation: camera centred over the demo cable (0.25, 0.25),
+    # about 0.23 m above it at the home orientation. Inside the 0.2-0.256 m depth window.
+    observation_position: [0.177, 0.25, 0.195]
     pregrasp_height: 0.06
     open_width: 0.032
     closed_width: 0.0

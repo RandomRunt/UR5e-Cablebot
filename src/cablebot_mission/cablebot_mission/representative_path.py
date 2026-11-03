@@ -219,7 +219,8 @@ class RepresentativePath(Node):
             elif stage == 'grasp':
                 ok, reason = True, 'no gripper command (use_gripper false)'
                 if self.param('use_gripper') and execute:
-                    res = self.call(self.gripper, GripperControl.Request(command='CLOSE'))
+                    connector = self.param('port_frame').replace('port_', '', 1)
+                    res = self.call(self.gripper, GripperControl.Request(command='CLOSE', connector_type=connector))
                     ok, reason = res.success, 'gripper CLOSE: ' + res.reason
                 if ok and self.param('attach_payload'):
                     res = self.call(self.payload, SetBool.Request(data=True))

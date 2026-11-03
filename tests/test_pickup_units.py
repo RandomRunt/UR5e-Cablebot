@@ -72,7 +72,7 @@ class PickupUnits(unittest.TestCase):
         sequence=Sequence(); sequence.advance(); sequence.fail()
         with self.assertRaises(RuntimeError): sequence.advance()
         with self.assertRaises(RuntimeError): sequence.restart()
-        self.assertEqual(sequence.next_step, 'observe_workspace')
+        self.assertEqual(sequence.next_step, 'move_cable')
 
     def test_sequence_full_cycle_and_repeat(self):
         sequence=Sequence()
@@ -84,7 +84,7 @@ class PickupUnits(unittest.TestCase):
             self.assertEqual(sequence.next_step,step);sequence.advance()
         self.assertEqual(sequence.next_step,'complete')
         sequence.restart()
-        self.assertEqual((sequence.next_step,sequence.cycle),('observe_workspace',1))
+        self.assertEqual((sequence.next_step,sequence.cycle),('move_cable',1))
 
     def test_webcam_marker_and_table_transform(self):
         image=np.zeros((160,200,3),np.uint8)

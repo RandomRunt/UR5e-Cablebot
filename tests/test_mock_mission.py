@@ -88,11 +88,10 @@ class MockMission(unittest.TestCase):
         reply=self.wait(handle.get_result_async())
         self.assertEqual(reply.status,4);self.assertTrue(reply.result.success,reply.result.reason)
         # Eleven /motion/move calls per cycle, two cycles; fail the next move
-        # (move_cable after home and observe_workspace succeed).
+        # (move_cable, straight after home).
         self.parameter('mock_backend','failure_on_move',23)
         self.assertTrue(self.trigger('/mission/reset').success)
         self.assertIn('home succeeded',self.trigger('/mission/next').message)
-        self.assertTrue(self.trigger('/mission/next').success)
         failed=self.trigger('/mission/next')
         self.assertFalse(failed.success)
         self.assertIn('MOCK failure',failed.message)
@@ -110,6 +109,7 @@ class MockMission(unittest.TestCase):
         self.assertTrue(self.trigger('/mission/reset').success)
         self.parameter('mission_controller','observation_timeout',0.2)
         self.assertTrue(self.trigger('/mission/next').success)  # home
+        self.assertTrue(self.trigger('/mission/next').success)  # move_cable
         missing=self.trigger('/mission/next')
         self.assertFalse(missing.success)
         self.assertIn('No fresh',missing.message)

@@ -130,20 +130,19 @@ the robot) has its ports **on the top face**, and insertion is straight down.
 | # | Stage | Motion | Behaviour step |
 | --- | --- | --- | --- |
 | 1 | `home` | `/motion/named home` | 1. Start at home |
-| 2 | `observe_workspace` | webcam → `/workspace_waypoints` | 2. Waypoint 1 above cable, waypoint 2 in front of ports |
-| 3 | `move_cable` | free-space (Pilz PTP; RRTConnect fallback); gripper keeps its orientation, turning only with the base | 3. Travel to waypoint 1 |
-| 4 | `observe_depth` | D435 → `/cable_pose` | 3a–b. Cable type (USB-A / RJ45) and grip spot |
-| 5 | `open_gripper` | gripper | |
-| 6 | `approach` | free-space above the grip spot, then Cartesian down | 3c–d. Plan and move to the grip spot |
-| 7 | `close_gripper` | gripper; held-plug box attached | 3e. Grip |
-| 8 | `lift` | Cartesian up, then free-space to waypoint 1 (orientation kept) | 3f. Back to waypoint 1 |
-| 9 | `move_fixture` | free-space, **turning the gripper horizontal** (insertion orientation) high in the air | 4. Travel to waypoint 2 |
-| 10 | `pre_insert` | short free-space move to above the URDF port for the detected type (plug already pointing down, tip 30 mm above); then Cartesian to 5 mm above | 4a–b. URDF port location, path plan |
-| 11 | `insert` | only plug ↔ backplate/PC contact allowed; slow Cartesian (1 % speed) to 10 mm deep | 4c. Move into the port |
-| 12 | `release` | gripper open; held box removed; contact permission revoked | 4d. Release |
-| 13 | `retreat` | Cartesian 30 mm straight up, then free-space to waypoint 2, gripper still horizontal | 4e. Up, then back to waypoint 2 |
-| 14 | `return_home` | `/motion/named home` | 5. Home |
-| — | `repeat:=true` | restarts at `observe_workspace`; ends when no cable is seen | 6. Repeat |
+| 2 | `move_cable` | free-space (Pilz PTP; RRTConnect fallback); gripper keeps its orientation, turning only with the base | 3. Travel to waypoint 1 |
+| 3 | `observe_depth` | D435 → `/cable_pose` | 3a–b. Cable type (USB-A / RJ45) and grip spot |
+| 4 | `open_gripper` | gripper | |
+| 5 | `approach` | free-space above the grip spot, then Cartesian down | 3c–d. Plan and move to the grip spot |
+| 6 | `close_gripper` | gripper; held-plug box attached | 3e. Grip |
+| 7 | `lift` | Cartesian up, then free-space to waypoint 1 (orientation kept) | 3f. Back to waypoint 1 |
+| 8 | `move_fixture` | free-space, **turning the gripper horizontal** (insertion orientation) high in the air | 4. Travel to waypoint 2 |
+| 9 | `pre_insert` | short free-space move to above the URDF port for the detected type (plug already pointing down, tip 30 mm above); then Cartesian to 5 mm above | 4a–b. URDF port location, path plan |
+| 10 | `insert` | only plug ↔ backplate/PC contact allowed; slow Cartesian (1 % speed) to 10 mm deep | 4c. Move into the port |
+| 11 | `release` | gripper open; held box removed; contact permission revoked | 4d. Release |
+| 12 | `retreat` | Cartesian 30 mm straight up, then free-space to waypoint 2, gripper still horizontal | 4e. Up, then back to waypoint 2 |
+| 13 | `return_home` | `/motion/named home` | 5. Home |
+| — | `repeat:=true` | restarts at `move_cable`; ends when no cable is seen | 6. Repeat |
 
 **Orientation and approach (2026-11-02, after the first real run).** The gripper keeps
 its home orientation from home until the cable is picked (the cable is laid with its plug
@@ -218,6 +217,8 @@ scripts/cablebot.sh next                                                        
 `rj45`. RViz shows the detected plug (marker), the held plug box after the grip, and the
 plug entering the port. The grey cable model drawn at `cable_pick` doesn't move; it
 belongs to the demo path.
+
+**No webcam (2026-11-03).** `move_cable` goes to `observation_position` (default TCP [0.177, 0.25, 0.195]), which centres the D435 about 0.23 m above the demo cable at [0.25, 0.25]. `close_gripper` uses a per-connector width: USB 14.5 mm (about 108.5 degrees), RJ45 10 mm (about 121.4 degrees). `/cable_pose` detection is not finished, so a real run needs a detector or the explicit synthetic `mock_backend -p serve_motion:=false`.
 
 ## 2. What RViz shows
 
