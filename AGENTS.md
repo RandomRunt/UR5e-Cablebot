@@ -1,6 +1,6 @@
 # Cablebot repository guidance and progress
 
-Last reviewed: 2026-10-25. This file applies to the whole repository.
+Last reviewed: 2026-11-04. This file applies to the whole repository.
 
 ## Working agreement
 
@@ -16,35 +16,34 @@ Last reviewed: 2026-10-25. This file applies to the whole repository.
 
 Seven active packages: `cablebot_description`, `cablebot_interfaces`, `cablebot_perception`,
 `cablebot_mission`, `cablebot_motion`, `cablebot_gripper`, `cablebot_bringup`.
-Perception contains independent webcam waypoint and D435 RGB-D nodes. Node names,
-topics and YAML sections remain unchanged. Acquisition uses upstream V4L2 and
-RealSense. Removed camera/UI/static-TF/verification/empty-config scaffolds and
+Perception is one D435 RGB-D node (`cable_pose_estimator`); the webcam was removed on
+2026-11-04. Acquisition uses upstream RealSense. Removed camera/UI/static-TF/verification/empty-config scaffolds and
 unfinished full manipulation controller must not be treated as implemented.
 The editable `system_architecture.drawio` and matching PNG show the current architecture;
 `docs/ORIGINAL_DESIGN.md` remains a historical proposal.
 
 ## Current implemented scope
 
-The mission picks up one labelled connector, inserts it into the matching
-upward-facing URDF port and releases it. Its steps, defined in
+The mission scans from home with the D435, picks one cable, stops above the port box,
+detects the ports, inserts the plug and releases it. Its steps, defined in
 `src/cablebot_mission/cablebot_mission/sequence.py`, are:
 
-`home -> observe_workspace -> move_cable -> observe_depth -> open_gripper -> approach -> close_gripper -> lift -> move_fixture -> pre_insert -> insert -> release -> retreat -> return_home`
+`home -> scan_workspace -> move_cable -> observe_depth -> open_gripper -> approach -> close_gripper -> lift -> move_fixture -> observe_ports -> move_insert -> pre_insert -> insert -> release -> retreat -> return_home`
 
-`repeat:=true` restarts at `observe_workspace`. Insertion is position-only (no
+`repeat:=true` restarts at `scan_workspace`. Insertion is position-only (no
 force sensing or seating verification); see `docs/MOTION_PLANNING.md` section 1b.
 
 ## Implementation status
 
 | Area | Source | Current state |
 | --- | --- | --- |
-| Mission sequencing | `src/cablebot_mission/` | Fourteen-stage full cycle (waypoint moves keep the gripper orientation; the gripper turns horizontal during `move_fixture`; retreat stays horizontal): home, webcam waypoints, flat-plug pick (grasp yaw from detection when `orientation_resolved`, TCP never below `grasp_min_tcp_height`), back to waypoint 1, waypoint 2, rotate TCP to URDF port by detected type, slow position-only 10 mm insertion (plug-only contact), release, up + back to waypoint 2, home; optional repeat. Manual stepping and task action; failed stages require reset. Fake-hardware MoveIt run passes; physical operation unverified. |
+| Mission sequencing | `src/cablebot_mission/` | Sixteen-stage D435-only cycle: scan from home (cable, port box), turn above the cable, straight down, grip, straight up, above the box from the scan, detect ports, turn once high above the port, straight descent and position-only 10 mm insertion, release, recede, home. Heading and arm configuration are chosen by testing the straight line first. Twelve cable/box orientations complete on the fake robot with a rendered camera; never run on the real robot, and no real grip or insertion has been performed. |
 | Observation recording | `capture.launch.py`, `scripts/record_session.sh` | Camera/perception/mission capture with configured fake/real robot mode, execution disabled and SQLite rosbag topic selection. Synthetic status/static-TF bag check and short physical LifeCam/D435 colour/aligned-depth recording passed; sustained acquisition and calibrated perception remain unverified. |
 | Architecture diagram | `system_architecture.drawio`, matching `.drawio.png` | Seven packages with circular node symbols, implemented interfaces and upstream/hardware boundaries; planned D435 port identification explicitly marked. XML/embedded preview consistency and visual layout checked; not runtime/hardware validation. |
 | Mock backend | `src/cablebot_bringup/` | Synthetic observations and motion endpoints for isolated mission debugging. |
-| Webcam | `src/cablebot_perception/`, upstream `v4l2_camera` | Integrated and standalone acquisition now use V4L2; independent webcam node handles marker/black-shape scene localisation and calibrated staging waypoints. Legacy standalone `device` argument is translated. Physical acquisition was not rerun for the refactor. |
-| RGB-D pickup perception | `src/cablebot_perception/` | Marker-based USB-A/RJ45 classification and depth deprojection; optional full-image cable-shape depth observation reports unknown type and is rejected by the mission. Visual port detection remains unimplemented. |
-| Camera calibration | `scripts/calibrate_webcam.py` | Interactive four-point table calibration helper. Measured deployment calibration still required. |
+| Webcam | removed 2026-11-04 | Webcam, `port_locator`, calibration script and `WorkspaceWaypoints` removed. `system_architecture.drawio` updated; its PNGs and `generate_architecture.py` are stale. |
+| RGB-D pickup perception | `src/cablebot_perception/` | `scene_detection.py` (ROS-free) finds the box from depth, ports as dark rectangles on its top, cables from dark/label pixels, and direction from the plug. `cable_pose_estimator` publishes `/cable_pose`, `/port_box_pose`, `/port_pose`, live RViz outlines and a debug image in `base_link`. Validated on rendered images (`sim_d435`) only; thresholds, real ports and keyed plug heading are unverified on the real D435. |
+| Camera calibration | `cablebot_description/config/workcell.yaml` | Eye-in-hand extrinsic is a team measurement, not a calibration. Measured deployment calibration still required. |
 | MoveIt motion | `src/cablebot_motion/src/motion_controller.cpp` | Independent motion endpoint: free-space moves use deterministic IK candidates (no-collision IK from many seeds incl. wrist-rotated and wrist-flipped variants, then a planning-scene validity check, 2π-wrapped) restricted to one arm configuration (home's for a down-pointing tool; wrist up for a horizontal tool via `horizontal_tool_wrist_sign`), then Pilz `PTP` straight joint-space motion or two PTP segments, trying up to 4 same-configuration candidates nearest first, then OMPL `RRTConnectkConfigDefault` on the nearest; pose-goal last. Home = the lab pendant home `[90.63,-93.11,105.63,-102.56,-90.30,90.63]°` (wrist down); tool-down goals use home's configuration, horizontal-tool goals wrist up (`horizontal_tool_wrist_sign: 1`). Cartesian moves (2 mm, min fraction 0.999, 3 % speed, >0.3 rad/step joint jumps rejected), `/motion/named` home target, plans published to `/display_planned_path`, target to `/motion/target_pose`, stop/rearm, held-object attach/remove. Fake execution validated on apt Humble/22.04; real paths and the new home pose require validation on the bench. |
 | Representative path (Gateway 2) | `src/cablebot_mission/cablebot_mission/representative_path.py`, `docs/MOTION_PLANNING.md` | Home → Approach → Pick → (grasp) → Lift → Move-to-PC → Align → Retreat → Home through `/motion/*`, targets from workcell TF or `/cable_pose`, plan-only default, `confirm` stepping. Fake execution passes twice consecutively. Real UR5e: all nine stages executed on 2026-11-03 (bag `recordings/gateway2_path3`, restored model); no gripper actuation, and `align` stops above the port, so no pick or insertion was performed. |
 | Visualisation | `cablebot_sim.rviz`, `scripts/make_sim_rviz.py`, `cablebot_bringup/pose_markers.py` | Live robot + gripper, scene objects, Cablebot TF frames, detection/target markers, motion target, planned path. Rendered in Xvfb and inspected; GUI on the lab machine not checked. |
@@ -418,3 +417,18 @@ camera availability or working Teensy motor firmware. Record hardware testing se
 ### 2026-11-03 — Demo pick height: change tried and reverted
 
 - The user measured the real finger tips 7-9 mm above the table at the demo pick (TCP z 0.020, model gap 10 mm). Bag `recordings/gateway2_path3` shows the TCP at z 0.0201 with 0.01 deg tilt at pick. `cable_pick` z was set to 0.015, then restored to 0.020 at the user's request; they will change it later. With 0.015, `test_motion_description`, `test_simulation_scene` and `test_real_bringup` passed and all nine demo stages passed in `test_representative_path_sim`, but that script then exited with an AssertionError (`[ros2run]: Process exited with failure 1`). The cause was not established because the rerun was stopped, so 0.015 is not verified.
+
+### 2026-11-04 — D435-only mission, new home, 120 mm box, checked straight lines
+
+- User list: new home (FK flange [0.377, 0.128, 0.832] matches their pose within about 1 mm), webcam removed everywhere, scan/pick/waypoint 2/check ports/insert/recede/home flow, box top 120 mm, gripper +3 mm (TCP z 0.156, middle of their 2-4 mm), live perception in RViz, motion sensible at any orientation. New `scene_detection.py`, `synthetic_scene.py`, `sim_d435`, `scripts/cablebot.sh sim-mission`, `BoxDetection`; measured plate in `gripper.yaml` (`housing_collision` y -0.110..+0.040 + margin).
+- First 12-orientation run all "completed" but with up to 111.5 rad per cycle, and a rerun of one case drove the simulated TCP to z -0.706 m during a 10 mm insert (then timed out). Causes found by logging plans: a collision on the straight line makes collision-aware IK restart from random seeds, so `computeCartesianPath` returned far-branch paths; the old 0.3 rad per step limit let them through; the start of a descent was solved separately from its end, so the two could be on different branches; the check stopped short of the align height; IK allowed over-the-back shoulder solutions. A wrist flip at the old 0.25 m waypoint was the upper arm avoiding `sideWall` (probed with `/check_state_validity`).
+- Motion: every Cartesian path must stay within 2 mm of its line, within `cartesian_max_joint_rate` 15 rad/m per step and overall, or nothing executes. `follow_up` moves walk the line back from its end, test the line (collision-checked to its end, continuity plus `line_check_extension` 0.05 m and `line_singularity_margin` 0.15 past it), reject over-the-back poses, and fail instead of using an unchecked pose goal. Mission: `waypoint_height` 0.18, `pregrasp_height` removed, follow-up to align height, 12 moves per cycle.
+- Result, 12 orientations (fake robot, rendered D435, `velocity_scale` 0.5): all complete. Ten cycles 17.2-30.4 rad with no RRT; two outliers, 42.6 rad (wrist flips in `move_cable`/`move_fixture`) and 58.6 rad (2 RRT; `move_fixture` 17.7 rad, `return_home` 19.1 rad). Worst stage over all cases: approach 1.34, lift 1.33, pre_insert 0.93, insert 0.11, retreat 1.04 rad; plate at least 52 mm above the table in the descent cases. Plug direction detected within about 1 deg. No rerun after the last doc-only edits.
+- Checks after the final code: full build; `test_scene_perception`, `test_pickup_units`, `test_cli_routing`, `test_bringup_config`, `test_motion_description`, `test_simulation_scene`, `test_real_bringup`, gripper transport/firmware policy; ROS `test_gripper_serial`, `test_simulation_planning`, `test_mock_mission` (count updated to 12 moves per cycle), `test_representative_path_sim`; `bash -n`; `git diff --check`. All passed. Tests need `source scripts/env.sh` first, despite the note about offline tests.
+- Local config: perception, gripper (serial, `gripper_interface: control`) and mission on. `execute`, `scene_ready`, `pickup_orientation_calibrated`, `payload_geometry_configured` left false: those are assertions for the operator after measuring. `pickup.launch.py --print` with it evaluates; not started against the robot.
+- Not verified: anything on the real robot or real D435 in this flow, RViz window, real grip or insertion. To measure: TCP y -0.0245, `plug_tip_offset`, camera extrinsic, plug dimensions. `default_connector_type: usb_a` is an assumption. Keyed plug heading (USB tongue, RJ45 latch) is not detected. `sideWall` and the other walls are reference values that now shape the motion; check them against the bench. RRT outliers are not repeatable by nature.
+
+### 2026-11-04 — One-command mission: `sim-run` and `real-run`
+
+- `scripts/run_mission.sh` behind `scripts/cablebot.sh sim-run` (fake robot, rendered D435, no prompts) and `real-run` (config/local/bringup.yaml, default `velocity_scale` 0.1). Both wait for a plan-only home to succeed, so motion, robot state and collision scene are up, then run the stages; launch output goes to `log/`. `real-run` refuses unless `pickup_orientation_calibrated` and `payload_geometry_configured` are true in the config and the D435 and Teensy are present, waits for the robot program, asks for `RUN` before going home and again after printing the scan. Ctrl-C calls `/motion/stop` and `/mission/stop` first. The script never sets the two operator settings itself.
+- Checks: see the results reported with this change; `real-run` was run only with `robot_mode:=fake`, the rendered camera and a temporary config. Never run against the real robot.

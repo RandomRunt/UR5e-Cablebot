@@ -1,8 +1,8 @@
 # Fake-hardware start only: the motion home pose (bringup.yaml named_targets.home =
-# the lab UR5e pendant home). Not a command to any real robot.
-shoulder_pan_joint: 1.5818
-shoulder_lift_joint: -1.6251
-elbow_joint: 1.8436
-wrist_1_joint: -1.7900
-wrist_2_joint: -1.5760
-wrist_3_joint: 1.5818
+# the team's scan pose). Not a command to any real robot.
+shoulder_pan_joint: -0.0152
+shoulder_lift_joint: -1.2163
+elbow_joint: -0.0215
+wrist_1_joint: -0.332
+wrist_2_joint: -1.5706
+wrist_3_joint: -0.0775

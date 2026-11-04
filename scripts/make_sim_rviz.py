@@ -4,7 +4,7 @@
 Copies the ROS 2 Humble UR MoveIt RViz config, enables world/scene geometry,
 and adds the Cablebot displays: Cablebot TF frames (tool, TCP, cable, ports, PC,
 cameras), perception markers, representative-path targets, the current motion
-target and two Image displays (webcam and D435). Usage:
+target and three D435 Image displays (colour, depth, detections). Usage:
     python3 scripts/make_sim_rviz.py [OUTPUT_PATH]
     python3 scripts/make_sim_rviz.py --update [PATH]   # re-apply to an existing file
 Default output: src/cablebot_bringup/config/cablebot_sim.rviz
@@ -16,8 +16,9 @@ from pathlib import Path
 import yaml
 
 IMAGES = [
-    ('Webcam', '/webcam/image_raw'),
     ('D435', '/camera/camera/color/image_raw'),
+    ('D435 depth', '/camera/camera/aligned_depth_to_color/image_raw'),
+    ('D435 detections', '/depth/debug_image'),
 ]
 
 

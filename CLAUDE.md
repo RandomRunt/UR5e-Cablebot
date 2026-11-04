@@ -28,14 +28,14 @@ ROS-graph tests (`test_mock_mission`, `test_gripper_serial`, `test_simulation_pl
 run them one at a time. They may need to run outside a sandbox for DDS sockets.
 
 `scripts/cablebot.sh <cmd>` is the operator CLI (it sources `env.sh`). Key subcommands: `sim` (fake UR5e +
-scene + RViz, no devices), `pickup` (integrated bringup), `mock` (synthetic backend), `next`/`run`/`status`
+scene + RViz, no devices), `sim-run` (one command: whole mission on the fake robot), `real-run` (one command on the real UR5e, with checks and two confirmations), `sim-mission` (full mission on the fake robot with a rendered D435), `pickup` (integrated bringup), `mock` (synthetic backend), `next`/`run`/`status`
 (mission stepping), `demo` (Gateway 2 representative path), `capture`/`record`. If you change it, keep
 `tests/test_cli_routing.py` passing.
 
 ## Architecture (big picture)
 
-- **Data flow:** webcam (V4L2) → `port_locator` → `/workspace_waypoints`; D435 (realsense2_camera) →
-  `cable_pose_estimator` → `/cable_pose` (`ConnectorDetection`). `mission_controller` consumes both. It drives
+- **Data flow:** D435 (realsense2_camera, or the rendered `sim_d435` in simulation) → `cable_pose_estimator` →
+  `/cable_pose`, `/port_box_pose`, `/port_pose` in `base_link`, using the camera TF at each image's time. `mission_controller` consumes them. It drives
   motion only through `/motion/*` services (`move`, `named`, `stop`, `rearm`, `held_connector`,
   `insertion_contact`) and the gripper through the `/gripper_command` action. It exposes `/mission/next|reset|stop`
   and the `/execute_task` action. The mock backend (`cablebot_bringup/mock_backend.py`) implements the same
@@ -49,8 +49,8 @@ scene + RViz, no devices), `pickup` (integrated bringup), `mock` (synthetic back
   (capture forces execution off; real mode caps velocity). Never loosen them as a workaround.
   Free-space planning: nearest collision-free IK goal, then Pilz PTP (straight joint-space,
   like UR movej), then two PTP segments, then OMPL RRTConnect (`docs/MOTION_PLANNING.md` §1a).
-  The named home must stay on the same elbow/wrist branch as the work poses, or every
-  home↔work move flips the arm.
+  The named home is the high D435 scan pose with an almost straight elbow, so the work
+  configuration is set explicitly with `preferred_elbow_sign`/`preferred_wrist_sign`.
 - **One robot model:** `cablebot_description/urdf/cablebot.urdf.xacro` (end_effector none/stub/gripper,
   table, workcell) is wrapped by `robot_sim.launch.py`. The driver's robot_state_publisher, MoveIt, the
   motion endpoint and RViz all use that identical model. Geometry comes from
@@ -58,7 +58,7 @@ scene + RViz, no devices), `pickup` (integrated bringup), `mock` (synthetic back
   placeholders (`measured: false`).
 - **Configuration layering:** `pickup.launch.py` loads `cablebot_bringup/config/bringup.yaml`, or
   `bringup_config:=` for a copy in ignored `config/local/`. Unknown keys fail. Relative paths resolve from
-  the YAML's directory. CLI launch arguments override YAML, then child launches (`robot_sim`, `webcam`,
+  the YAML's directory. CLI launch arguments override YAML, then child launches (`robot_sim`, `sim_camera`,
   `d435`, `perception`, `gripper`, `mission`) receive only their whitelisted arguments. Node parameters come
   from the `pickup_config` ROS-params file, followed by a node-specific override file so `-p` and launch
   overrides win. To add a setting, update the YAML, the whitelist in `pickup.launch.py` and

@@ -23,7 +23,6 @@
   <depend>cablebot_interfaces</depend>
   <depend>ament_index_python</depend>
   <depend>python3-yaml</depend>
-  <exec_depend>v4l2_camera</exec_depend>
   <exec_depend>realsense2_camera</exec_depend>
   <exec_depend>ur_robot_driver</exec_depend>
   <exec_depend>ur_description</exec_depend>

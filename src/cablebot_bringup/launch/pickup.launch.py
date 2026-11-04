@@ -1,4 +1,4 @@
-"""One entrypoint for real cameras, perception, mission and selectable UR5e/MoveIt/RViz.
+"""One entrypoint for the D435, perception, mission and selectable UR5e/MoveIt/RViz.
 
 No mission goal is submitted. No synthetic observations or camera TF are injected.
 Disable individual groups when running their child launch files independently.
@@ -16,12 +16,11 @@ from launch_ros.substitutions import FindPackageShare
 def start(context):
     defaults = {
         'robot_mode': 'fake', 'robot_ip': '', 'robot_calibration': '',
-        'launch_robot': 'true', 'launch_webcam': 'true', 'launch_d435': 'true',
+        'launch_robot': 'true', 'launch_d435': 'true', 'launch_sim_camera': 'false',
         'launch_perception': 'true', 'launch_gripper': 'true', 'launch_mission': 'true',
         'simulation_scene': 'auto', 'end_effector_stub': 'false',
         'end_effector': 'gripper', 'workcell': 'true', 'gripper_config': '', 'workcell_config': '',
-        'launch_rviz': 'true', 'webcam_device': '/dev/video0',
-        'webcam_width': '640', 'webcam_height': '480', 'webcam_calibration': '',
+        'launch_rviz': 'true', 'sim_scene': '0.25,0.25,0.0,0.475,0.30,90.0', 'sim_cable_type': 'usb_a',
         'd435_serial': '', 'd435_color_profile': '0,0,0', 'd435_depth_profile': '0,0,0',
         'gripper_mode': 'disabled', 'gripper_serial': '/dev/ttyACM0',
         'pickup_config': '', 'tcp_link': 'auto', 'execute': 'false',
@@ -46,19 +45,23 @@ def start(context):
     # This same ROS parameter file supplies per-node settings to the children.
     if not defaults['pickup_config']:
         defaults['pickup_config'] = filename
-    for name in ('pickup_config', 'webcam_calibration', 'robot_calibration',
-                 'gripper_config', 'workcell_config'):
+    for name in ('pickup_config', 'robot_calibration', 'gripper_config', 'workcell_config'):
         if defaults[name] and not os.path.isabs(defaults[name]):
             defaults[name] = os.path.join(os.path.dirname(filename), defaults[name])
+    # The rendered camera may only ever feed a fake robot.
+    mode = LaunchConfiguration('robot_mode', default=defaults['robot_mode']).perform(context)
+    wanted = LaunchConfiguration('launch_sim_camera', default=defaults['launch_sim_camera']).perform(context)
+    if mode == 'real' and wanted.lower() == 'true':
+        raise ValueError('launch_sim_camera is simulation only; it cannot run with robot_mode:=real')
     # DeclareLaunchArgument preserves an already supplied command-line value.
     actions = [DeclareLaunchArgument(name, default_value=default) for name, default in defaults.items()]
     for group, filename, arguments in [
         ('robot', 'robot_sim', ['robot_mode', 'robot_ip', 'robot_calibration', 'launch_rviz', 'pickup_config', 'tcp_link', 'execute', 'scene_ready', 'simulation_scene', 'end_effector_stub',
                               'end_effector', 'workcell', 'gripper_config', 'workcell_config',
                               'velocity_scale', 'headless_mode']),
-        ('webcam', 'webcam', ['webcam_device', 'webcam_width', 'webcam_height']),
         ('d435', 'd435', ['d435_serial', 'd435_color_profile', 'd435_depth_profile']),
-        ('perception', 'perception', ['webcam_calibration', 'pickup_config']),
+        ('sim_camera', 'sim_camera', ['sim_scene', 'sim_cable_type']),
+        ('perception', 'perception', ['pickup_config']),
         ('gripper', 'gripper', ['gripper_mode', 'gripper_serial', 'pickup_config']),
         ('mission', 'mission', ['pickup_config', 'pickup_orientation_calibrated', 'tcp_z_offset']),
     ]:

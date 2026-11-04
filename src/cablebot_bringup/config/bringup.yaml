@@ -1,12 +1,8 @@
 # Central configuration for pickup.launch.py. CLI launch arguments override these.
 # Copy to config/local/bringup.yaml for your machine; paths below are relative
-# to this file. Use /dev/v4l/by-id/... and /dev/serial/by-id/... for stable devices.
+# to this file. Use /dev/serial/by-id/... for a stable gripper device.
 bringup:
   ros__parameters:
-    webcam_device: /dev/video4
-    webcam_width: 640
-    webcam_height: 480
-    webcam_calibration: ''  # Measured table calibration JSON
     d435_serial: ''        # Empty = automatic; otherwise '_123456789' (quote it)
     d435_color_profile: '0,0,0'  # width,height,fps; 0,0,0 = driver default (needs USB 3)
     d435_depth_profile: '0,0,0'  # USB 2 link: colour '640,480,15', depth '480,270,15'
@@ -25,7 +21,6 @@ bringup:
     workcell: true         # PC/backplate collision + port/cable TF frames (description config/workcell.yaml)
     gripper_config: ''     # Empty = cablebot_description/config/gripper.yaml
     workcell_config: ''    # Empty = cablebot_description/config/workcell.yaml
-    launch_webcam: true
     launch_d435: true
     launch_perception: true
     launch_gripper: true
@@ -41,28 +36,36 @@ bringup:
 
 # Per-node ROS parameters. Explicit bringup settings above override matching
 # node settings (execution gates, TCP, calibration path, orientation assertion/Z).
-port_locator:
-  ros__parameters:
-    waypoint_z: 0.35
-    fixture_offset: [0.0, -0.15]
-    tool_quaternion: [1.0, 0.0, 0.0, 0.0]
-
 cable_pose_estimator:
   ros__parameters:
     rgb_topic: /camera/camera/color/image_raw
     depth_topic: /camera/camera/aligned_depth_to_color/image_raw
     camera_info_topic: /camera/camera/color/camera_info
+    table_z: 0.0                 # m, table height in base_link
+    box_length: 0.20             # m, port box top face
+    box_width: 0.08
+    box_top: 0.12                # m above the table (team, 2026-11-04)
+    black_max_value: 65          # HSV V at or below this counts as cable
+    plug_tip_offset: 0.028       # m, grasp point behind the plug tip  [MEASURE]
+    # Cable type without a colour label (blue = usb_a, yellow = rj45). Width alone cannot
+    # separate the two plugs, so this is an ASSUMPTION; '' makes the mission refuse them.
+    default_connector_type: usb_a
 
 mission_controller:
   ros__parameters:
-    pregrasp_height: 0.06
     open_width: 0.04
     closed_width: 0.0
     grip_effort: 10.0
-    tool_quaternion: [0.0, 1.0, 0.0, 0.0]  # pickup without TCP TF: gripper as at home (tool down, TCP x = -base x)
-    use_detected_yaw: false       # true: turn the grasp to the detected plug direction (orientation_resolved)
-    grasp_min_tcp_height: 0.012   # m; finger tips are 0.010 below the TCP: keep them 2 mm off the table
-    # Full cycle: ports from URDF frames (cablebot_description/config/workcell.yaml).
+    tool_quaternion: [0.0, 1.0, 0.0, 0.0]  # fallback without TCP TF: gripper as at home
+    use_detected_yaw: true        # turn the gripper to the detected plug direction
+    grasp_min_tcp_height: 0.014   # m; finger tips are 0.010 below the TCP: keep them 4 mm off the table
+    operation_timeout: 180.0      # s; the pendant speed slider stretches real moves
+    observation_timeout: 8.0
+    observation_samples: 3        # detections that must agree before they are used
+    waypoint_height: 0.18         # m, TCP above the cable for the close-up; higher makes the upper arm reach the side wall
+    port_view_height: 0.32        # m, camera above the box top for the port check
+    port_source: detection        # detection or urdf (fixed frames below)
+    gripper_interface: action     # action (measured width) or control (Teensy OPEN/CLOSE)
     start_home: true
     repeat: false                 # true: next cable after return_home until none seen
     port_frame_usb_a: port_usb_a
@@ -91,30 +94,29 @@ motion_controller:
     planning_attempts: 5
     cartesian_step: 0.002        # m between Cartesian IK samples
     cartesian_jump_threshold: 0.0  # MoveIt relative check, 0 = disabled; see next line
-    cartesian_max_joint_step: 0.3  # rad per Cartesian step; larger = wrist flip, path rejected (0 = off)
+    cartesian_max_joint_rate: 15.0  # rad of any joint per m of TCP travel; normal is about 5, more = near a singularity or flip, path rejected (0 = off)
+    line_singularity_margin: 0.15   # min |sin(elbow)| and |sin(wrist 2)| on the line after a staging move (insertion descent)
+    line_check_extension: 0.05      # m past the follow-up line also checked (the insertion continues below it)
     # Arm configuration for IK goals (+1/-1 = sign of elbow / of sin(wrist 2); 0 = as home).
-    # Gripper pointing down: home configuration (wrist down). Gripper horizontal (inserting
-    # from the side just above the box): wrist UP, because wrist-down hangs wrist 1 into
-    # the table. The wrist changes over in move_fixture / return_home, high in the air.
-    preferred_elbow_sign: 0
-    preferred_wrist_sign: 0
+    # Elbow is set explicitly because the home scan pose has an almost straight elbow.
+    preferred_elbow_sign: 1
+    preferred_wrist_sign: -1
     horizontal_tool_wrist_sign: 0
     cartesian_min_fraction: 0.999
     seeded_ik_goal: true         # nearest collision-free IK (several seeds, 2*pi-wrapped); pose-goal fallback
     ik_timeout: 0.5
     cartesian_velocity_scale: 0.03  # slower for alignment/insertion
     # Named joint targets for /motion/named (radians, UR joint order).
-    # Home = the lab UR5e's pendant home (team, 2026-11-02: keep the pendant home):
-    # [90.63, -93.11, 105.63, -102.56, -90.30, 90.63] deg, wrist down. Moving to the
-    # wrist-up variant on the pendant caused a protective stop, so it was reverted.
+    # Home = the team's scan pose (2026-11-04): [-0.87, -69.69, -1.23, -19.02, -89.99, -4.44]
+    # deg, flange about [0.378, 0.127, 0.831] m, tool down, D435 looking at the table.
     named_target_names: [home]
-    named_targets.home: [1.5818, -1.6251, 1.8436, -1.7900, -1.5760, 1.5818]
+    named_targets.home: [-0.0152, -1.2163, -0.0215, -0.3320, -1.5706, -0.0775]
     payload_geometry_configured: false
     # Held-connector box in the TCP frame (plug body + tip, tip along -x).
     # Placeholder USB-A plug: measure before enabling on the real robot.
     payload_dimensions: [0.044, 0.018, 0.009]
     payload_offset: [-0.006, 0.0, 0.0]
-    touch_links: [gripper_tcp, gripper_jaws_link, gripper_base_link, tool0]  # missing links are ignored
+    touch_links: [gripper_tcp, gripper_jaws_link, gripper_body_link, gripper_base_link, tool0]  # missing links are ignored
     insertion_contact_objects: [backplate, pc_case]  # only the plug may touch these, only during insert
 
 gripper_controller:

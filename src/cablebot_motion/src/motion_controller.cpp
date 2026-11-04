@@ -69,7 +69,9 @@ class MotionController : public rclcpp::Node {
     ptp_pipeline_ = param<std::string>("ptp_pipeline", "pilz_industrial_motion_planner");
     ptp_planner_ = param<std::string>("ptp_planner_id", "PTP");
     ompl_pipeline_ = param<std::string>("ompl_pipeline", "ompl");
-    max_joint_step_ = param<double>("cartesian_max_joint_step", 0.3);
+    max_joint_rate_ = param<double>("cartesian_max_joint_rate", 15.0);
+    line_margin_ = param<double>("line_singularity_margin", 0.15);
+    line_extension_ = param<double>("line_check_extension", 0.05);
     // Arm configuration for IK goals: +1/-1 = sign of the elbow joint / of
     // sin(wrist 2) ("wrist up" vs "wrist down"); 0 = same as the home posture.
     preferred_elbow_ = param<int>("preferred_elbow_sign", 0);
@@ -84,7 +86,7 @@ class MotionController : public rclcpp::Node {
     contact_objects_ = param<std::vector<std::string>>("insertion_contact_objects", {"backplate", "pc_case"});
     for (const auto &name : param<std::vector<std::string>>("named_target_names", {"home"}))
       named_[name] = param<std::vector<double>>("named_targets." + name,
-          name == "home" ? std::vector<double>{1.5818, -1.6251, 1.8436, -1.7900, -1.5760, 1.5818}
+          name == "home" ? std::vector<double>{-0.0152, -1.2163, -0.0215, -0.332, -1.5706, -0.0775}
                          : std::vector<double>{});
     for (double s : {speed_, accel_, cartesian_speed_})
       if (!(s > 0 && s <= 1)) throw std::runtime_error("Motion scaling must be in (0, 1]");
@@ -187,12 +189,26 @@ class MotionController : public rclcpp::Node {
               end.position.x += f.x; end.position.y += f.y; end.position.z += f.z;
               const auto ends = ikCandidates(end, why);
               for (size_t i = 0; i < ends.size() && i < kIkAlternatives; ++i) {
+                // Walk the line backwards from its end: this start is on the end's
+                // branch by construction. Separate IK of the start is only the fallback.
                 auto starts = ikCandidates(pose, why, &ends[i]);
-                if (starts.empty()) continue;
-                wrapNear(starts[0], move_->getCurrentJointValues());
-                goals.push_back(starts[0]);
+                std::vector<double> walked;
+                if (walkBack(ends[i], pose, walked)) starts.insert(starts.begin(), walked);
+                for (size_t k = 0; k < starts.size() && k < kIkAlternatives; ++k) {
+                  // Wrap first: KDL follows a different path from a start 2*pi away.
+                  wrapNear(starts[k], move_->getCurrentJointValues());
+                  if (!lineWorks(starts[k], pose, f, why)) {
+                    RCLCPP_INFO(get_logger(), "Start %s rejected: %s", fmt(starts[k]).c_str(), why.c_str());
+                    continue;
+                  }
+                  goals.push_back(starts[k]);
+                  break;
+                }
               }
-              if (goals.empty()) why = "follow-up IK: " + why;
+              // Never fall through to an unchecked pose goal: its arm configuration
+              // could turn the straight line after it into a wild joint motion.
+              if (goals.empty())
+                throw std::runtime_error("No arm configuration can do the straight line after this move: " + why);
             } else {
               goals = ikCandidates(pose, why);
             }
@@ -481,9 +497,13 @@ class MotionController : public rclcpp::Node {
     const auto &o = pose.orientation;  // target tool z axis, vertical component
     const double tool_z_up = 1.0 - 2.0 * (o.x * o.x + o.y * o.y);
     if (horizontal_wrist_ && std::abs(tool_z_up) < 0.5) wrist_sign = horizontal_wrist_;
+    // The arm plane must face the target: the same pose is also reachable with the base
+    // turned about pi and the shoulder folded back, a long way round that looks wrong.
+    const double azimuth = std::atan2(pose.position.y, pose.position.x);
     auto penalty = [&](const std::vector<double> &q) {
       int flips = 0;
       if (q.size() > 4) {
+        flips += std::cos(q[0] - azimuth) < 0;
         flips += (q[2] > 0 ? 1 : -1) != elbow_sign;
         flips += (std::sin(q[4]) > 0 ? 1 : -1) != wrist_sign;
       }
@@ -515,21 +535,104 @@ class MotionController : public rclcpp::Node {
                   fmt(out[0]).c_str());
     return out;
   }
-  // A 2 mm Cartesian step must not need a large joint change: that is a wrist
-  // flip or elbow branch switch, which a straight TCP line should never contain.
-  void checkJointSteps(const moveit::core::RobotState &start, const moveit_msgs::msg::RobotTrajectory &trajectory) {
-    if (!(max_joint_step_ > 0)) return;
-    const auto &jt = trajectory.joint_trajectory;
-    std::vector<double> previous;
-    for (const auto &name : jt.joint_names) previous.push_back(start.getVariablePosition(name));
-    for (const auto &point : jt.points) {
-      for (size_t i = 0; i < point.positions.size() && i < previous.size(); ++i)
-        if (std::abs(point.positions[i] - previous[i]) > max_joint_step_)
-          throw std::runtime_error("Cartesian path has a joint jump on " + jt.joint_names[i] +
-                                   " (" + std::to_string(std::abs(point.positions[i] - previous[i])) +
-                                   " rad in one step); nothing executed");
-      previous = point.positions;
+  // Straight line from joint state `end` back to `pose`; `start` is where it arrives.
+  bool walkBack(const std::vector<double> &end, const geometry_msgs::msg::Pose &pose, std::vector<double> &start) {
+    auto state = move_->getCurrentState(2.0);
+    if (!state) return false;
+    state->setJointGroupPositions(group_name_, end);
+    move_->setStartState(*state);
+    moveit_msgs::msg::RobotTrajectory path;
+    const double fraction = move_->computeCartesianPath({pose}, step_, jump_, path, true);
+    move_->setStartStateToCurrentState();
+    if (fraction < min_fraction_ || path.joint_trajectory.points.empty()) return false;
+    state->setVariablePositions(path.joint_trajectory.joint_names, path.joint_trajectory.points.back().positions);
+    state->copyJointGroupPositions(group_name_, start);
+    return true;
+  }
+  // Would the straight line after a free-space goal really work from `joints`?
+  // Collision-checked up to its end, then continuity and distance from the wrist and
+  // straight-arm singularities a little further on (the insertion goes past the end).
+  bool lineWorks(const std::vector<double> &joints, const geometry_msgs::msg::Pose &pose,
+                 const geometry_msgs::msg::Vector3 &line, std::string &why) {
+    if (joints.empty() || std::cos(joints[0] - std::atan2(pose.position.y, pose.position.x)) < 0) {
+      why = "arm would reach over its back";
+      return false;
     }
+    auto state = move_->getCurrentState(2.0);
+    if (!state) { why = "no robot state"; return false; }
+    state->setJointGroupPositions(group_name_, joints);
+    move_->setStartState(*state);
+    auto end = pose, past = pose;
+    const double length = std::sqrt(line.x*line.x + line.y*line.y + line.z*line.z);
+    const double more = 1.0 + line_extension_ / length;
+    end.position.x += line.x; end.position.y += line.y; end.position.z += line.z;
+    past.position.x += more*line.x; past.position.y += more*line.y; past.position.z += more*line.z;
+    bool ok = false;
+    try {
+      moveit_msgs::msg::RobotTrajectory checked, extended;
+      if (move_->computeCartesianPath({end}, step_, jump_, checked, true) < min_fraction_) {
+        why = "straight line blocked";
+      } else if (move_->computeCartesianPath({past}, step_, jump_, extended, false) < min_fraction_) {
+        why = "straight line not reachable";
+      } else {
+        // Both: a collision on the line makes the collision-aware IK restart from random
+        // seeds, so `checked` can reach the end through a wild detour that `extended` avoids.
+        checkJointSteps(*state, checked);
+        checkJointSteps(*state, extended);
+        ok = true;
+        for (const auto &point : extended.joint_trajectory.points)
+          ok = ok && point.positions.size() > 4 && std::abs(std::sin(point.positions[2])) >= line_margin_ &&
+               std::abs(std::sin(point.positions[4])) >= line_margin_;
+        if (!ok) why = "straight line passes too close to a singularity";
+      }
+    } catch (const std::exception &e) {
+      why = e.what();
+    }
+    move_->setStartStateToCurrentState();
+    return ok;
+  }
+  // A straight TCP line must stay straight and must not need much joint motion per
+  // metre: anything else is a singularity or a wrist/elbow branch switch.
+  void checkJointSteps(const moveit::core::RobotState &start, const moveit_msgs::msg::RobotTrajectory &trajectory) {
+    if (!(max_joint_rate_ > 0)) return;
+    const auto &jt = trajectory.joint_trajectory;
+    if (jt.points.empty()) return;
+    moveit::core::RobotState state(start);
+    state.update();
+    const Eigen::Vector3d from = state.getGlobalLinkTransform(tcp_).translation();
+    state.setVariablePositions(jt.joint_names, jt.points.back().positions);
+    state.update();
+    const Eigen::Vector3d to = state.getGlobalLinkTransform(tcp_).translation();
+    const double length = (to - from).norm();
+    const Eigen::Vector3d along = length > 1e-9 ? Eigen::Vector3d((to - from) / length) : Eigen::Vector3d::Zero();
+    Eigen::Vector3d last = from;
+    std::vector<double> previous, travel;
+    for (const auto &name : jt.joint_names) previous.push_back(start.getVariablePosition(name));
+    travel.assign(previous.size(), 0.0);
+    for (const auto &point : jt.points) {
+      state.setVariablePositions(jt.joint_names, point.positions);
+      state.update();
+      const Eigen::Vector3d tcp = state.getGlobalLinkTransform(tcp_).translation();
+      const Eigen::Vector3d offset = tcp - from;
+      const double deviation = (offset - offset.dot(along) * along).norm();
+      if (deviation > kLineTolerance)
+        throw std::runtime_error("Cartesian path leaves the straight line by " + std::to_string(deviation * 1000) +
+                                 " mm over a " + std::to_string(length * 1000) + " mm line; nothing executed");
+      const double allowed = max_joint_rate_ * (tcp - last).norm() + kJointStepNoise;
+      for (size_t i = 0; i < point.positions.size() && i < previous.size(); ++i) {
+        const double step = std::abs(point.positions[i] - previous[i]);
+        if (step > allowed)
+          throw std::runtime_error("Cartesian path needs a joint jump on " + jt.joint_names[i] + " (" +
+                                   std::to_string(step) + " rad in one step); nothing executed");
+        travel[i] += step;
+      }
+      previous = point.positions;
+      last = tcp;
+    }
+    for (size_t i = 0; i < travel.size(); ++i)
+      if (travel[i] > max_joint_rate_ * length + kJointTravelFloor)
+        throw std::runtime_error("Cartesian path turns " + jt.joint_names[i] + " " + std::to_string(travel[i]) +
+                                 " rad over " + std::to_string(length * 1000) + " mm; nothing executed");
   }
   void checkGates(bool execute) {
     if (stopped_) throw std::runtime_error("Motion stop latched; confirm stationary then call /motion/rearm");
@@ -609,9 +712,12 @@ class MotionController : public rclcpp::Node {
         throw std::runtime_error("Required simulation collision object missing: " + id);
   }
   static constexpr size_t kIkAlternatives = 4;
+  static constexpr double kJointStepNoise = 0.02;  // rad, IK tolerance
+  static constexpr double kJointTravelFloor = 0.1;  // rad, so very short lines are not over-judged
+  static constexpr double kLineTolerance = 0.002;  // m
   int preferred_elbow_ = 0, preferred_wrist_ = 0, horizontal_wrist_ = 0;
   bool enabled_, scene_ready_, payload_ready_, seeded_ik_;
-  double speed_, accel_, cartesian_speed_, planning_time_, step_, jump_, min_fraction_, ik_timeout_, max_joint_step_;
+  double speed_, accel_, cartesian_speed_, planning_time_, step_, jump_, min_fraction_, ik_timeout_, max_joint_rate_, line_margin_, line_extension_;
   int attempts_;
   std::atomic<bool> stopped_{false};
   std::mutex mutex_;

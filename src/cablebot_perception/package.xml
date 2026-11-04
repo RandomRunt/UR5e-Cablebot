@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>cablebot_perception</name><version>0.0.0</version>
-  <description>Webcam workspace and D435 connector/port perception.</description>
+  <description>D435 cable, port box and port perception.</description>
   <maintainer email="cablebot@example.com">Cablebot team</maintainer>
   <license>MIT</license>
   <buildtool_depend>ament_python</buildtool_depend>
@@ -10,6 +10,9 @@
   <depend>cablebot_interfaces</depend>
   <depend>cv_bridge</depend>
   <depend>message_filters</depend>
+  <depend>tf2_ros</depend>
+  <depend>visualization_msgs</depend>
+  <depend>geometry_msgs</depend>
   <depend>std_msgs</depend>
   <depend>python3-opencv</depend>
   <depend>python3-numpy</depend>

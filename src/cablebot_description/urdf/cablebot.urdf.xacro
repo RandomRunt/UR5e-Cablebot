@@ -12,6 +12,7 @@
   <xacro:arg name="table_visual" default="true"/>
   <xacro:arg name="workcell" default="true"/>
   <xacro:arg name="show_cable" default="true"/>
+  <xacro:arg name="show_fixture" default="true"/>
   <xacro:arg name="gripper_config" default="$(find cablebot_description)/config/gripper.yaml"/>
   <xacro:arg name="workcell_config" default="$(find cablebot_description)/config/workcell.yaml"/>
 
@@ -38,6 +39,6 @@
   <xacro:if value="${ee == 'gripper'}"><xacro:cablebot_gripper config="$(arg gripper_config)"/></xacro:if>
 
   <xacro:if value="$(arg workcell)">
-    <xacro:cablebot_workcell config="$(arg workcell_config)" show_cable="$(arg show_cable)"/>
+    <xacro:cablebot_workcell config="$(arg workcell_config)" show_cable="$(arg show_cable)" show_fixture="$(arg show_fixture)"/>
   </xacro:if>
 </robot>

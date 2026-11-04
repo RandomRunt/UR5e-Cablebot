@@ -109,7 +109,7 @@ def start(context):
             # ur_control.launch.py only forwards UR arguments to xacro, so bake the
             # Cablebot options into a wrapper whose arg defaults the include honours.
             settings = {'end_effector': end_effector, 'table_visual': str(simulation).lower(),
-                        'workcell': str(workcell).lower(), 'show_cable': str(not real).lower(),
+                        'workcell': str(workcell).lower(), 'show_cable': 'false', 'show_fixture': 'false',
                         'gripper_config': gripper_file, 'workcell_config': workcell_file}
             wrapper = ['<?xml version="1.0"?>',
                        '<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="$(arg name)">']

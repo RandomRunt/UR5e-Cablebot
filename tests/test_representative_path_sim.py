@@ -8,9 +8,9 @@ domain 98 with FAKE execution enabled, then checks:
   * the representative path Home -> Approach -> Pick -> Move-to-PC -> Align
     (plus retreat/return) EXECUTES end to end on fake hardware,
   * a target inside the PC is rejected,
-  * the full MISSION cycle (home ... pick ... rotate ... insert 10 mm ... release
-    ... retreat ... home) runs on the real motion endpoint with synthetic
-    observations and a mock gripper.
+  * the full MISSION cycle (home, D435 scan, pick, above the box, port check, turn,
+    insert 10 mm, release, retreat, home) runs on the real motion endpoint and real
+    perception, with RENDERED D435 images and a mock gripper.
 No physical devices. Usage: python3 tests/test_representative_path_sim.py [--launcher ros2]
 (--launcher ros2 bypasses scripts/cablebot.sh's Ubuntu 22.04 check.)
 """
@@ -22,7 +22,7 @@ from moveit_msgs.srv import GetPlanningScene, GetStateValidity
 from tf2_ros import Buffer, TransformListener
 from cablebot_interfaces.srv import MoveToNamed, MoveToPose
 
-SIM_ARGS = ['robot_mode:=fake', 'launch_robot:=true', 'launch_webcam:=false', 'launch_d435:=false',
+SIM_ARGS = ['robot_mode:=fake', 'launch_robot:=true', 'launch_d435:=false',
             'launch_perception:=false', 'launch_gripper:=false', 'launch_mission:=false',
             'simulation_scene:=true', 'end_effector:=gripper', 'workcell:=true', 'tcp_link:=auto']
 OBJECTS = {'table', 'backWall', 'sideWall', 'frontWall', 'ceiling', 'pc_case', 'backplate'}
@@ -94,16 +94,19 @@ def main():
             assert summary.count(' OK ') == 9, summary
         scene = call(get, request).scene
         assert 'held_connector' not in {o.id for o in scene.world.collision_objects}
-        # Full mission cycle on the REAL MoveIt endpoint (fake hardware): synthetic
-        # observations only, mock gripper, ports from the URDF frames.
+        # Full mission cycle on the REAL MoveIt endpoint and REAL perception code (fake
+        # hardware): rendered D435 images, mock gripper, cable and box in any orientation.
+        config = 'src/cablebot_bringup/config/bringup.yaml'
         helpers = []
-        for command in (['ros2', 'run', 'cablebot_bringup', 'mock_backend', '--ros-args', '-p', 'serve_motion:=false',
-                         '-p', 'waypoint_1:=[0.25,0.25,0.25]', '-p', 'waypoint_2:=[0.33,0.30,0.30]',
-                         '-p', 'grasp:=[0.25,0.25,0.02]'],
+        for command in (['ros2', 'run', 'cablebot_bringup', 'sim_d435', '--ros-args',
+                         '-p', 'scene:=0.30,0.20,45.0,0.50,0.30,60.0'],
+                        ['ros2', 'run', 'cablebot_perception', 'cable_pose_estimator', '--ros-args',
+                         '--params-file', config],
                         ['ros2', 'run', 'cablebot_gripper', 'gripper_controller', '--ros-args', '-p', 'mode:=mock'],
-                        ['ros2', 'run', 'cablebot_mission', 'mission_controller', '--ros-args',
+                        ['ros2', 'run', 'cablebot_mission', 'mission_controller', '--ros-args', '--params-file', config,
                          '-p', 'pickup_orientation_calibrated:=true', '-p', 'operation_timeout:=90.0']):
             helpers.append(subprocess.Popen(command, stdout=log, stderr=log, start_new_session=True))
+        time.sleep(5)
         try:
             from std_srvs.srv import Trigger
             step = node.create_client(Trigger, '/mission/next')

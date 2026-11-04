@@ -77,13 +77,9 @@ Each free-space `/motion/move` and `/motion/named` request is planned like a UR 
 
    IK goals are chosen deterministically: each starting guess is solved without
    collision checking and then checked against the planning scene. They also stay in
-   one **arm configuration**. Gripper pointing down: the home configuration (elbow up,
-   wrist down). Gripper horizontal (`horizontal_tool_wrist_sign: 1`): wrist **up**,
-   because with the wrist down a horizontal gripper just above the box hangs wrist 1
-   into the table. The wrist changes over in `move_fixture` (high, ending straight above
-   the port) and back in `return_home`. A wrist-up home (same gripper pose) avoids the
-   change in simulation, but moving to it on the pendant caused a protective stop, so
-   the pendant home is kept. If the nearest goal is blocked for a straight
+   one **arm configuration**: elbow up, wrist down (`preferred_elbow_sign: 1`,
+   `preferred_wrist_sign: -1`), set explicitly because the home scan pose has an almost
+   straight elbow. If the nearest goal is blocked for a straight
    motion, up to 4 alternatives in the **same** configuration are tried before OMPL
    plans around the obstacle.
    move_group re-checks every sampled state against the planning scene and rejects
@@ -94,9 +90,10 @@ Each free-space `/motion/move` and `/motion/named` request is planned like a UR 
 4. **OMPL RRTConnect** is the last resort, and the motion endpoint logs a warning when
    it is used. Its paths are random and longer.
 
-Home (`named_targets.home`, the lab pendant home `[90.63, -93.11, 105.63, -102.56, -90.30, 90.63]°`) is on the same
-elbow/wrist branch as the pick and insert poses. A home on the other branch
-forces an elbow swing and a wrist flip on every home ↔ work move, however good the planner.
+Home (`named_targets.home`) is the team's scan pose `[-0.87, -69.69, -1.23, -19.02, -89.99, -4.44]°`:
+flange about [0.378, 0.127, 0.831] m with the tool down, so the D435 sees the table. Its elbow is
+almost straight, which is fine for joint-space moves but not for straight-line moves, so the
+mission only moves in straight lines near the table, far from that singularity.
 
 Measured on the fake UR5e (demo, `velocity_scale:=0.5`): joint travel per cycle fell
 from about 50 rad, with RRT detours and occasional failures, to 20 rad. Total motion
@@ -104,7 +101,7 @@ time fell from about 40 s to 25 s, and repeated runs gave identical paths. Most 
 the remaining time is the 3 % Cartesian descent and lift (`cartesian_velocity_scale`).
 
 Settings in `bringup.yaml → motion_controller`: `ptp_pipeline` (`''` = OMPL only),
-`ptp_planner_id`, `ompl_pipeline`, `planner_id`, `cartesian_max_joint_step`,
+`ptp_planner_id`, `ompl_pipeline`, `planner_id`, `cartesian_max_joint_rate`, `line_singularity_margin`, `line_check_extension`,
 `named_targets.home`. Without the `pilz_industrial_motion_planner` package, moves use
 OMPL only.
 
@@ -119,40 +116,41 @@ python3 tests/test_representative_path_sim.py     # full fake run x2, DDS domain
 python3 tests/test_simulation_planning.py         # scene + execution gates
 ```
 
+**Straight lines are checked.** A Cartesian path must stay within 2 mm of its line and within `cartesian_max_joint_rate` (15 rad/m) or nothing executes. A free-space move with `follow_up` tests the line first: its start is found by walking back from the line's end, then over-the-back poses, collisions and singularities (`line_singularity_margin`, `line_check_extension`) reject it; if nothing passes the move fails rather than using an unchecked goal. Never raise these limits to get past a refusal: the old limit let a 10 mm insert send the simulated TCP below the table.
+
 ## 1b. Mission cycle (expected robot behaviour)
 
-The mission (`scripts/cablebot.sh next` / `run`) implements the full cycle. The
-cable lies **flat** on the table; the port box (200 × 80 × 80 mm, long side facing
-the robot) has its ports **on the top face**, and insertion is straight down.
+The mission (`scripts/cablebot.sh next` / `run`) implements the full cycle, using only the
+eye-in-hand D435. Cables lie **flat** on the table. The port box (200 × 80 mm, top 120 mm
+above the table) has its ports **on the top face**, and insertion is straight down. Both
+may lie in any orientation within the view from home.
 
-| # | Stage | Motion | Behaviour step |
-| --- | --- | --- | --- |
-| 1 | `home` | `/motion/named home` | 1. Start at home |
-| 2 | `observe_workspace` | webcam → `/workspace_waypoints` | 2. Waypoint 1 above cable, waypoint 2 in front of ports |
-| 3 | `move_cable` | free-space (Pilz PTP; RRTConnect fallback); gripper keeps its orientation, turning only with the base | 3. Travel to waypoint 1 |
-| 4 | `observe_depth` | D435 → `/cable_pose` | 3a–b. Cable type (USB-A / RJ45) and grip spot |
-| 5 | `open_gripper` | gripper | |
-| 6 | `approach` | free-space above the grip spot, then Cartesian down | 3c–d. Plan and move to the grip spot |
-| 7 | `close_gripper` | gripper; held-plug box attached | 3e. Grip |
-| 8 | `lift` | Cartesian up, then free-space to waypoint 1 (orientation kept) | 3f. Back to waypoint 1 |
-| 9 | `move_fixture` | free-space, **turning the gripper horizontal** (insertion orientation) high in the air | 4. Travel to waypoint 2 |
-| 10 | `pre_insert` | short free-space move to above the URDF port for the detected type (plug already pointing down, tip 30 mm above); then Cartesian to 5 mm above | 4a–b. URDF port location, path plan |
-| 11 | `insert` | only plug ↔ backplate/PC contact allowed; slow Cartesian (1 % speed) to 10 mm deep | 4c. Move into the port |
-| 12 | `release` | gripper open; held box removed; contact permission revoked | 4d. Release |
-| 13 | `retreat` | Cartesian 30 mm straight up, then free-space to waypoint 2, gripper still horizontal | 4e. Up, then back to waypoint 2 |
-| 14 | `return_home` | `/motion/named home` | 5. Home |
-| — | `repeat:=true` | restarts at `observe_workspace`; ends when no cable is seen | 6. Repeat |
+| # | Stage | What happens |
+| --- | --- | --- |
+| 1 | `home` | `/motion/named home`: the scan pose, about 0.83 m up with the tool down |
+| 2 | `scan_workspace` | D435: locate the nearest cable and the port box; move the box collision objects to the detected pose |
+| 3 | `move_cable` | Free-space to 0.25 m above the cable, gripper turned to the plug direction |
+| 4 | `observe_depth` | D435 close-up: refine grasp position and direction |
+| 5 | `open_gripper` | Gripper |
+| 6 | `approach` | Free-space above the grip spot, then straight down |
+| 7 | `close_gripper` | Gripper; held-plug box attached |
+| 8 | `lift` | Straight up, then back above the cable |
+| 9 | `move_fixture` | Waypoint 2: camera centred above the box from the scan, gripper still pointing down |
+| 10 | `observe_ports` | D435 close-up: refine the box, locate the port for this plug type |
+| 11 | `move_insert` | The gripper turns once, here, to straight above the port. Each of the two headings is planned first, and a blocked one is never started |
+| 12 | `pre_insert` | Straight down to 5 mm above the port |
+| 13 | `insert` | Only plug ↔ box contact allowed; slow straight line (1 % speed) to 10 mm deep |
+| 14 | `release` | Gripper open; held box removed; contact permission revoked |
+| 15 | `retreat` | Straight up, gripper still horizontal |
+| 16 | `return_home` | `/motion/named home` |
+| — | `repeat:=true` | Restarts at `scan_workspace`; ends when no cable is seen |
 
-**Orientation and approach (2026-11-02, after the first real run).** The gripper keeps
-its home orientation from home until the cable is picked (the cable is laid with its plug
-tip pointing away from the robot, matching it; `use_detected_yaw: true` turns the grasp to
-a detected plug direction instead). After the pick it turns once, in `move_fixture`, to a
-staging pose 10 cm above the port, and inserts **from the far side of the box**: the
-gripper reaches over the box with its body pointing back toward the robot (port frames
-yaw π in `workcell.yaml`). That pose fits the home arm posture (elbow up, wrist down), so
-the wrist never flips; from the robot side only wrist-up or elbow-down postures fit, and
-the real robot started a wrist flip there. Simulation: about 20 rad per cycle, no wrist
-over 2 rad in any stage, no RRT.
+**Orientation.** Free-space moves use Pilz PTP to the nearest IK solution in one arm
+configuration (`preferred_elbow_sign: 1`, `preferred_wrist_sign: -1`), so the arm neither
+flips its elbow nor flips its wrist. The plug is always gripped the same way round, so the
+wrist turns to follow the cable direction during `move_cable`. The two port headings differ
+by 180° about the insertion axis; the mission prefers the flange on the far side of the port
+from the robot. **It cannot tell which way a keyed plug must face**, so check that on the bench.
 
 **Flat plug → vertical insertion.** At pickup the gripper points straight down and
 grips the flat plug across its width, with the plug tip along −tool x. At the port the
@@ -227,7 +225,7 @@ belongs to the demo path.
   included, is published on `/display_planned_path`.
 * **Cablebot frames (TF).** `tool0`, `gripper_tcp`, `cable_pick`, `pc_backplate`,
   `port_usb_a`, `port_rj45` and the camera frames.
-* **Cable/port detections.** Live `/cable_pose`, `/port_pose` and `/workspace_waypoints`
+* **Cable/port detections.** Live `/cable_pose`, `/port_box_pose` and `/port_pose`
   as markers: connector box, grasp arrow, labels.
 * **Representative path targets.** Axes for the approach, pick, move_to_pc and align targets.
 * **Motion target.** The most recent requested TCP pose.
@@ -262,23 +260,22 @@ All values are in metres and radians. Edit the files under
 3. **Table and walls.** The reference boxes in `simulation_scene.yaml` model the
    MTRN4231 bench. Check them against the real bench, then add `simulation_scene:=true`
    in real mode, so the table is in the collision scene.
-4. **D435 on the gripper (`workcell.yaml → cameras`).** The D435 is mounted on the
-   gripper, so `camera_link` hangs off `tool0` and moves with the arm. The team measured
-   camera → grip point = (0, +105, −75) mm, which gives tool0 → camera_link
-   `[0, 0.105, 0.078]` with the camera looking down the tool axis. The mission converts
-   every D435 detection using the arm pose at the moment the image was taken.
-   Verify it once on the robot:
+4. **D435 on the gripper (`workcell.yaml → cameras`).** All detections reach `base_link` through
+   this transform, so an error here becomes a pick and insertion error of the same size.
+   `camera_link` hangs off `tool0` at `[0.0175, -0.0975, 0.030]`, from team measurements and
+   photos: under the camera end of the plate, 110 mm from the flange centre, lens along the
+   tool axis. The mission converts every D435 detection using the arm pose at the moment the
+   image was taken. Verify it once on the robot:
    * **Side.** In RViz (TF display), the `camera_link` axes must sit on the same side
-     of the gripper as the real camera. If they sit on the opposite side, set
-     `xyz: [0.0, -0.105, 0.078]`.
+     of the gripper as the real camera.
    * **Rotation and accuracy.** Put the cable directly under the gripper (jog the TCP
      just above it), move up about 30 cm, and run the D435 detection
      (`scripts/cablebot.sh depth`). The `/cable_pose` marker in RViz must appear under
      the gripper, within about 5 mm of where the TCP was. If it's mirrored or rotated
      around the camera, change the camera roll `rpy[0]` to `1.5708`, `-1.5708` or `3.1416`.
    * Keep the camera at least about 0.3 m above the cable when observing: that's the
-     D435's minimum depth range. The webcam waypoint height (`waypoint_z` 0.35 m TCP)
-     puts the camera about 0.43 m up.
+     D435's minimum depth range. The mission's cable close-up (`waypoint_height` 0.18 m TCP)
+     puts the camera about 0.31 m up.
 5. **Held connector (`bringup.yaml → motion_controller`).** Set `payload_dimensions`
    and `payload_offset` to the measured plug, then `payload_geometry_configured: true`.
 6. **UR payload on the teach pendant.** Set the gripper mass and centre of gravity
@@ -319,7 +316,7 @@ Control program on the pendant (Local mode).
 ```bash
 scripts/cablebot.sh pickup robot_mode:=real robot_ip:=192.168.0.100 \
   robot_calibration:="$PWD/config/local/ur5e_calibration.yaml" simulation_scene:=true \
-  launch_webcam:=false launch_d435:=false launch_perception:=false \
+  launch_d435:=false launch_perception:=false \
   launch_gripper:=false launch_mission:=false
 ```
 Press play on the External Control program on the pendant. Move the arm in freedrive
@@ -335,8 +332,8 @@ scripts/cablebot.sh demo      # every stage planned from the current state
 Check the purple planned path in RViz. Nothing moves, because the controller is
 inactive and execution is disabled.
 
-Before the first execution, check the **home pose** (`named_targets.home`, the lab
-pendant home `[90.63, -93.11, 105.63, -102.56, -90.30, 90.63]°`) on the real bench.
+Before the first execution, check the **home pose** (`named_targets.home`, the scan pose
+`[-0.87, -69.69, -1.23, -19.02, -89.99, -4.44]°`) on the real bench.
 Confirm the arm, the gripper, the camera and their cables stay clear.
 
 **Step 3: execute slowly, one stage at a time.**

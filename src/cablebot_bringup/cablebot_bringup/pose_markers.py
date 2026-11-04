@@ -1,4 +1,4 @@
-"""RViz markers for live perception: cable connector, grasp, port and waypoints.
+"""RViz markers for live perception: cable connector, grasp, port box and ports.
 
 Subscribes to the existing perception topics and republishes them as one
 MarkerArray on /cablebot/markers. Markers keep each message's own frame, so RViz
@@ -11,7 +11,7 @@ from rclpy.node import Node
 from rclpy.duration import Duration
 from geometry_msgs.msg import Pose
 from visualization_msgs.msg import Marker, MarkerArray
-from cablebot_interfaces.msg import ConnectorDetection, PortDetection, WorkspaceWaypoints
+from cablebot_interfaces.msg import BoxDetection, ConnectorDetection, PortDetection
 
 # Approximate plug bodies (x along the plug, tip towards -x), metres.
 PLUG = {'usb_a': (0.032, 0.018, 0.009), 'rj45': (0.030, 0.014, 0.012)}
@@ -41,7 +41,7 @@ class PoseMarkers(Node):
         self.pub = self.create_publisher(MarkerArray, '/cablebot/markers', 10)
         self.create_subscription(ConnectorDetection, '/cable_pose', self.on_cable, 10)
         self.create_subscription(PortDetection, '/port_pose', self.on_port, 10)
-        self.create_subscription(WorkspaceWaypoints, '/workspace_waypoints', self.on_waypoints, 10)
+        self.create_subscription(BoxDetection, '/port_box_pose', self.on_box, 10)
 
     def on_cable(self, msg):
         kind = msg.connector_type if msg.connector_type in PLUG else 'unknown'
@@ -73,14 +73,19 @@ class PoseMarkers(Node):
         ])
         self.pub.publish(out)
 
-    def on_waypoints(self, msg):
-        out = MarkerArray()
-        for i, (name, pose) in enumerate((('cable_staging', msg.waypoint_1), ('fixture_staging', msg.waypoint_2))):
-            out.markers.append(marker(msg.header, 'waypoints', i, Marker.SPHERE, pose, (0.02, 0.02, 0.02),
-                                      (0.9, 0.3, 0.9, 0.8), self.lifetime))
-            out.markers.append(marker(msg.header, 'waypoint_labels', i, Marker.TEXT_VIEW_FACING, above(pose, 0.03),
-                                      (0.0, 0.0, 0.018), (1.0, 1.0, 1.0, 1.0), self.lifetime, name))
-        self.pub.publish(out)
+    def on_box(self, msg):
+        # The message pose is the top-face centre: draw the block down to the table.
+        body = Pose()
+        body.position.x, body.position.y = msg.pose.position.x, msg.pose.position.y
+        body.position.z = msg.pose.position.z/2
+        body.orientation = msg.pose.orientation
+        height = max(float(msg.pose.position.z), 0.01)
+        self.pub.publish(MarkerArray(markers=[
+            marker(msg.header, 'port_box', 0, Marker.CUBE, body, (float(msg.length), float(msg.width), height),
+                   (0.1, 0.8, 0.3, 0.45), self.lifetime),
+            marker(msg.header, 'port_box_label', 0, Marker.TEXT_VIEW_FACING, above(msg.pose, 0.05),
+                   (0.0, 0.0, 0.018), (1.0, 1.0, 1.0, 1.0), self.lifetime, 'port_box\n%.0f%%' % (100*msg.confidence)),
+        ]))
 
 
 def main(args=None):

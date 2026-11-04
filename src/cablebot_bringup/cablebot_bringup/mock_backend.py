@@ -6,7 +6,7 @@ from std_srvs.srv import Trigger, SetBool
 from cablebot_interfaces.srv import MoveToNamed, MoveToPose
 from geometry_msgs.msg import TransformStamped
 from tf2_ros import StaticTransformBroadcaster
-from cablebot_interfaces.msg import WorkspaceWaypoints, ConnectorDetection
+from cablebot_interfaces.msg import BoxDetection, ConnectorDetection, PortDetection
 
 class MockBackend(Node):
     def __init__(self):
@@ -17,15 +17,15 @@ class MockBackend(Node):
         # serve_motion:=false publishes ONLY synthetic observations, so the real
         # MoveIt motion endpoint (fake or real robot) can run the mission.
         self.declare_parameter('serve_motion', True)
-        self.declare_parameter('waypoint_1', [0.4, 0.1, 0.35])
-        self.declare_parameter('waypoint_2', [0.5, -0.2, 0.35])
-        self.declare_parameter('grasp', [0.4, 0.1, 0.15])
+        self.declare_parameter('grasp', [0.25, 0.25, 0.015])
+        self.declare_parameter('box', [0.475, 0.30, 0.12])  # top-face centre
         # Optional plug direction: detection +x = plug tip direction (rad, base yaw).
         self.declare_parameter('orientation_resolved', False)
         self.declare_parameter('cable_yaw', 0.0)
         self.moves = 0
         self.stopped = False
-        self.workspace = self.create_publisher(WorkspaceWaypoints, '/workspace_waypoints', 10)
+        self.box = self.create_publisher(BoxDetection, '/port_box_pose', 10)
+        self.port = self.create_publisher(PortDetection, '/port_pose', 10)
         self.connector = self.create_publisher(ConnectorDetection, '/cable_pose', 10)
         if self.get_parameter('serve_motion').value:
             self.create_service(MoveToPose, '/motion/move', self.move)
@@ -52,19 +52,22 @@ class MockBackend(Node):
     def observe(self):
         if not self.get_parameter('publish_observations').value:
             return
-        msg = WorkspaceWaypoints()
-        msg.header.frame_id = 'base_link'
-        msg.header.stamp = self.get_clock().now().to_msg()
-        msg.cable_id = 'cable_1'
-        msg.confidence = 1.0
-        for pose, name in [(msg.waypoint_1,'waypoint_1'),(msg.waypoint_2,'waypoint_2')]:
-            pose.position.x, pose.position.y, pose.position.z = self.get_parameter(name).value
-            # Tool pointing down, as port_locator's tool_quaternion. Set w too: the
-            # message default w=1 would otherwise tilt the tool 90 degrees sideways.
-            pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w = 1.0, 0.0, 0.0, 0.0
-        self.workspace.publish(msg)
+        stamp = self.get_clock().now().to_msg()
+        box = BoxDetection(length=0.2, width=0.08, confidence=1.0)
+        box.header.frame_id, box.header.stamp = 'base_link', stamp
+        box.pose.position.x, box.pose.position.y, box.pose.position.z = self.get_parameter('box').value
+        box.pose.orientation.w = 1.0
+        self.box.publish(box)
+        x, y, z = self.get_parameter('box').value
+        for kind, offset in (('usb_a', -0.05), ('rj45', 0.05)):
+            port = PortDetection(port_id=kind, connector_type=kind, confidence=1.0)
+            port.header = box.header
+            port.pose.position.x, port.pose.position.y, port.pose.position.z = x, y + offset, z
+            port.pose.orientation.x = 1.0  # 180 deg about x: +z points down into the port
+            port.pose.orientation.w = 0.0
+            self.port.publish(port)
         detection = ConnectorDetection()
-        detection.header = msg.header
+        detection.header = box.header
         detection.connector_id = 'cable_1'
         detection.connector_type = self.get_parameter('connector_type').value
         detection.confidence=1.0

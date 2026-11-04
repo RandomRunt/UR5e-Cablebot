@@ -1,15 +1,19 @@
-"""Cable cycle: home, observe, grip, transfer, rotate, insert into URDF port, release.
+"""Cable cycle driven by the eye-in-hand D435, for any cable and port box orientation.
 
-Stages are in sequence.py. Ports come from the hardcoded URDF/TF frames
-(cablebot_description/config/workcell.yaml) chosen by the detected connector
-type. Insertion is position-only (no force sensing): slow Cartesian moves, with
-only the held plug allowed to touch the backplate during the insert stage.
+Stages are in sequence.py. From home the D435 locates the cables and the port box. The
+robot goes above the cable, refines the grasp from close up, picks with a straight
+descent, lifts, stops above the box (waypoint 2) and checks the ports from close up.
+The gripper turns once, above the port; the plug then descends straight in. Insertion
+is position-only (no force sensing): only the held plug may touch the box, and only
+during the insert stage. port_source:=urdf uses the fixed URDF port frames instead.
 """
 import copy
 import json
 import math
+import statistics
 import threading
 import time
+from collections import deque
 
 import rclpy
 from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
@@ -23,10 +27,12 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger, SetBool
 from tf2_ros import Buffer, TransformListener
 from cablebot_interfaces.action import ExecuteTask
-from cablebot_interfaces.msg import WorkspaceWaypoints, ConnectorDetection
-from cablebot_interfaces.srv import MoveToNamed, MoveToPose
-from .geometry import (make_pose, pick_tool_q, plug_tip_yaw, port_tcp_pose, q_from_rpy, q_multiply,
-                       q_normalise)
+from cablebot_interfaces.msg import BoxDetection, ConnectorDetection, PortDetection
+from cablebot_interfaces.srv import GripperControl, MoveToNamed, MoveToPose
+from moveit_msgs.msg import CollisionObject, PlanningScene
+from moveit_msgs.srv import ApplyPlanningScene
+from shape_msgs.msg import SolidPrimitive
+from .geometry import make_pose, pick_tool_q, plug_tip_yaw, port_tcp_pose, q_multiply, q_normalise, q_rotate
 from .sequence import STEPS, Sequence
 
 class MissionController(Node):
@@ -35,11 +41,19 @@ class MissionController(Node):
         defaults = dict(frame='base_link', observation_timeout=5.0, operation_timeout=45.0,
                         max_observation_age=2.0, min_confidence=0.5,
                         open_width=0.04, closed_width=0.0, grip_effort=10.0,
-                        pregrasp_height=0.06, tcp_z_offset=0.0, grasp_min_tcp_height=0.012,
-                        tcp_frame='gripper_tcp', staging_clearance=0.10, use_detected_yaw=False,
+                        tcp_z_offset=0.0, grasp_min_tcp_height=0.014,
+                        tcp_frame='gripper_tcp', camera_frame='camera_link',
+                        staging_clearance=0.10, use_detected_yaw=True,
+                        # D435 scan: frames averaged per observation, and search positions.
+                        observation_samples=3, cable_match_distance=0.06,
+                        waypoint_height=0.18,       # m, TCP above the cable before the close-up
+                        port_view_height=0.32,      # m, camera above the box top for the port check
+                        port_source='detection',    # or 'urdf' (fixed frames, port_frame_*)
+                        gripper_interface='action', # or 'control' (/gripper/control OPEN/CLOSE)
+                        update_planning_scene=True,
                         tool_quaternion=[1.0, 0.0, 0.0, 0.0],
                         pickup_orientation_calibrated=False,
-                        # Full cycle (insertion into hardcoded URDF port frames).
+                        # Full cycle.
                         start_home=True, repeat=False,
                         port_frame_usb_a='port_usb_a', port_frame_rj45='port_rj45',
                         # Tool orientation in the port frame. Default assumes the plug
@@ -58,21 +72,25 @@ class MissionController(Node):
         self.sequence = Sequence()
         self.lock = threading.Lock()
         self.cancel = threading.Event()
-        self.workspace = None
-        self.connector = None
-        self.workspace_goal = None
+        self.connectors = deque(maxlen=60)
+        self.boxes = deque(maxlen=30)
+        self.ports = deque(maxlen=60)
+        self.cable_scan = None
+        self.box = None
+        self.port = None
         self.grasp = None
-        self.grasp_flipped = False  # plug tip along +tool x (gripper turned 180 deg)
         self.depth_after_ns = 0
         self.active_grip = None
         self.stop_future = None
         self.status_pub = self.create_publisher(String, '/task_status', 10)
-        self.create_subscription(WorkspaceWaypoints, '/workspace_waypoints',
-                                 lambda msg: setattr(self, 'workspace', msg), 10,
+        self.create_subscription(ConnectorDetection, '/cable_pose', self.connectors.append, 20,
                                  callback_group=self.group)
-        self.create_subscription(ConnectorDetection, '/cable_pose',
-                                 lambda msg: setattr(self, 'connector', msg), 10,
+        self.create_subscription(BoxDetection, '/port_box_pose', self.boxes.append, 10,
                                  callback_group=self.group)
+        self.create_subscription(PortDetection, '/port_pose', self.ports.append, 20,
+                                 callback_group=self.group)
+        self.scene = self.create_client(ApplyPlanningScene, '/apply_planning_scene', callback_group=self.group)
+        self.gripper_control = self.create_client(GripperControl, '/gripper/control', callback_group=self.group)
         self.move = self.create_client(MoveToPose, '/motion/move', callback_group=self.group)
         self.stop = self.create_client(Trigger, '/motion/stop', callback_group=self.group)
         self.rearm = self.create_client(Trigger, '/motion/rearm', callback_group=self.group)
@@ -132,17 +150,79 @@ class MissionController(Node):
         return (stamp > after_ns and 0 <= age <= self.param('max_observation_age')
                 and msg.confidence >= self.param('min_confidence'))
 
-    def observe(self, attr, after_ns=0):
+    def observe(self, name, source, position_of, after_ns=0, near=None, accept=None):
+        """Average recent detections of one object. Returns (latest message, x, y).
+
+        `near` selects the object closest to a point, otherwise the one closest to the
+        robot base. Several frames must agree, so a one-frame false detection is ignored.
+        """
+        needed = max(1, int(self.param('observation_samples')))
+        reference = near if near is not None else (0.0, 0.0)
+        limit = float(self.param('cable_match_distance'))
         end = time.monotonic() + self.param('observation_timeout')
         while time.monotonic() < end and not self.cancel.is_set():
-            msg = getattr(self, attr)
-            if self.fresh(msg, after_ns):
-                return copy.deepcopy(msg)
+            messages = [m for m in list(source) if self.fresh(m, after_ns) and (accept is None or accept(m))]
+            if messages:
+                distance = lambda m: math.dist(position_of(m)[:2], reference)
+                best = min(messages, key=distance)
+                if near is None or distance(best) <= limit:
+                    target = position_of(best)[:2]
+                    group = [m for m in messages if math.dist(position_of(m)[:2], target) <= 0.02]
+                    if len(group) >= needed:
+                        xs = [position_of(m)[0] for m in group]
+                        ys = [position_of(m)[1] for m in group]
+                        return copy.deepcopy(group[-1]), statistics.median(xs), statistics.median(ys)
             time.sleep(0.02)
-        raise RuntimeError(f'No fresh, confident {attr} observation')
+        raise RuntimeError(f'No fresh, confident {name} observation')
 
-    def move_to(self, pose, cartesian=False, follow_up=None, velocity_scale=0.0):
-        request = MoveToPose.Request(target=pose, cartesian=cartesian, execute=True,
+    def observe_cable(self, after_ns=0, near=None):
+        msg, x, y = self.observe('cable', self.connectors, lambda m: self.as_base(m.header, m.grasp_pose.position),
+                                 after_ns, near)
+        if msg.connector_type not in ('usb_a', 'rj45'):
+            raise RuntimeError('Cable type is unknown: label the plug or set default_connector_type')
+        if msg.header.frame_id == self.param('frame'):
+            msg.grasp_pose.position.x, msg.grasp_pose.position.y = x, y
+        return msg
+
+    def observe_box(self, after_ns=0):
+        msg, x, y = self.observe('port box', self.boxes, lambda m: (m.pose.position.x, m.pose.position.y), after_ns)
+        msg.pose.position.x, msg.pose.position.y = x, y
+        return msg
+
+    def as_base(self, header, point):
+        """Point in the mission frame. Detections normally arrive in it already."""
+        if header.frame_id == self.param('frame'):
+            return (point.x, point.y, point.z)
+        t = self.tf.lookup_transform(self.param('frame'), header.frame_id, rclpy.time.Time.from_msg(header.stamp))
+        r, tr = t.transform.rotation, t.transform.translation
+        v = q_rotate((r.x, r.y, r.z, r.w), (point.x, point.y, point.z))
+        return (v[0] + tr.x, v[1] + tr.y, v[2] + tr.z)
+
+    def update_scene(self, box):
+        """Move the port box collision objects to where the D435 sees the box."""
+        if not self.param('update_planning_scene') or not self.scene.service_is_ready():
+            self.get_logger().warning('Planning scene not updated with the detected port box')
+            return
+        p, o = box.pose.position, box.pose.orientation
+        q = q_normalise((o.x, o.y, o.z, o.w))
+        scene = PlanningScene(is_diff=True)
+        scene.robot_state.is_diff = True
+        top = float(p.z)
+        for name, size, centre_z in (('pc_case', (box.length, box.width, top), top/2),
+                                     ('backplate', (box.length, box.width, 0.004), top - 0.002)):
+            obj = CollisionObject(id=name, operation=CollisionObject.ADD)
+            obj.header.frame_id = self.param('frame')
+            obj.primitives = [SolidPrimitive(type=SolidPrimitive.BOX, dimensions=[float(v) for v in size])]
+            obj.primitive_poses = [make_pose((p.x, p.y, centre_z), q)]
+            scene.world.collision_objects.append(obj)
+        result = self.wait(self.scene.call_async(ApplyPlanningScene.Request(scene=scene)), self.param('operation_timeout'))
+        if not result.success:
+            raise RuntimeError('MoveIt rejected the detected port box')
+        self.get_logger().info('Port box at (%.3f, %.3f), top %.3f, yaw %.1f deg' % (
+            p.x, p.y, top, math.degrees(2*math.atan2(q[2], q[3]))))
+
+    def move_to(self, pose, cartesian=False, follow_up=None, velocity_scale=0.0, execute=True):
+        request = MoveToPose.Request(target=pose, cartesian=cartesian, execute=execute,
                                      velocity_scale=float(velocity_scale))
         if follow_up is not None:
             request.follow_up.x, request.follow_up.y, request.follow_up.z = follow_up
@@ -153,7 +233,7 @@ class MissionController(Node):
         target.header.frame_id = self.param('frame')
         return target
 
-    def port_pose(self):
+    def urdf_port(self):
         frame = self.param('port_frame_' + self.connector_type)
         try:
             t = self.tf.lookup_transform(self.param('frame'), frame, rclpy.time.Time())
@@ -162,23 +242,33 @@ class MissionController(Node):
         tr, r = t.transform.translation, t.transform.rotation
         return (tr.x, tr.y, tr.z), q_normalise((r.x, r.y, r.z, r.w))
 
-    def tcp_at_port(self, tip_height):
-        xyz, q = self.port_pose()
-        pose = port_tcp_pose(xyz, q, self.param('port_grasp_rpy'), self.param('plug_tip_offset'), tip_height)
-        if self.grasp_flipped:
-            # Plug tip along +tool x: same plug pose, gripper turned 180 deg about its axis.
-            o = pose.orientation
-            o.x, o.y, o.z, o.w = q_multiply((o.x, o.y, o.z, o.w), (0.0, 0.0, 1.0, 0.0))
+    def detected_port(self, after_ns):
+        msg, x, y = self.observe('%s port' % self.connector_type, self.ports,
+                                 lambda m: (m.pose.position.x, m.pose.position.y), after_ns,
+                                 accept=lambda m: m.connector_type == self.connector_type)
+        o = msg.pose.orientation
+        return (x, y, msg.pose.position.z), q_normalise((o.x, o.y, o.z, o.w))
+
+    def tcp_at_port(self, tip_height, q=None):
+        xyz, port_q = self.port
+        pose = port_tcp_pose(xyz, q or port_q, self.param('port_grasp_rpy'), self.param('plug_tip_offset'), tip_height)
         return self.stamped(pose)
 
-    def staging_above_port(self):
-        """Insertion-oriented TCP pose straight above the port (and the pre-insert pose).
+    def port_headings(self):
+        """The two ways to face the port (plug pointing down, wide side along the opening).
 
-        Height: `staging_clearance` above the pre-insert pose. (Staging at waypoint 2's
-        travel height put the arm almost straight over the far side of the box, where
-        it had to flip the wrist; 10 cm above the pre-insert pose reaches comfortably.)
+        The flange sits on the side opposite the port's +x. Prefer the flange on the far
+        side of the port from the robot: the arm then reaches over in its normal posture.
         """
-        pre = self.tcp_at_port(self.param('pre_insert_height'))
+        xyz, q = self.port
+        turned = q_normalise(q_multiply(q, (0.0, 0.0, 1.0, 0.0)))
+        toward_base = (-xyz[0], -xyz[1], 0.0)
+        facing = lambda c: sum(a*b for a, b in zip(q_rotate(c, (1.0, 0.0, 0.0)), toward_base))
+        return sorted((q, turned), key=facing, reverse=True)
+
+    def staging_above_port(self, q=None):
+        """Insertion-oriented TCP pose straight above the port, and the pre-insert pose."""
+        pre = self.tcp_at_port(self.param('pre_insert_height'), q)
         staging = copy.deepcopy(pre)
         staging.pose.position.z = pre.pose.position.z + self.param('staging_clearance')
         return staging, pre
@@ -191,23 +281,38 @@ class MissionController(Node):
         tr, r = t.transform.translation, t.transform.rotation
         return (tr.x, tr.y, tr.z), q_normalise((r.x, r.y, r.z, r.w))
 
-    def keep_orientation(self, waypoint):
-        """Target at the waypoint position with the gripper's CURRENT orientation.
-
-        The waypoints only need the gripper above the cable; their orientation is not
-        task-relevant. The team wants the gripper orientation fixed from home until
-        the cable is picked (it turns once, after the pick, on the way to the box).
-        """
-        position = waypoint.position
+    def above_box_pose(self):
+        """Waypoint 2: gripper orientation unchanged, D435 centred above the port box."""
+        p = self.box.pose.position
         try:
-            xyz, q = self.tcp_now()
-        except RuntimeError:
-            # No robot model publishing TF (e.g. the pure mock backend): use the
-            # waypoint's own orientation.
-            return self.stamped(copy.deepcopy(waypoint))
-        return self.stamped(make_pose((position.x, position.y, position.z), q))
+            tcp, q = self.tcp_now()
+            t = self.tf.lookup_transform(self.param('frame'), self.param('camera_frame'), rclpy.time.Time())
+            camera = t.transform.translation
+            offset = (camera.x - tcp[0], camera.y - tcp[1], camera.z - tcp[2])
+        except Exception:
+            # No robot model publishing TF (the pure mock backend).
+            offset, q = (0.0, 0.0, 0.0), tuple(self.param('tool_quaternion'))
+        height = p.z + self.param('port_view_height')
+        return self.stamped(make_pose((p.x - offset[0], p.y - offset[1], height - offset[2]), q))
+
+    def above_cable_pose(self):
+        """Waypoint 1: straight above the grasp, already facing the plug direction."""
+        above = copy.deepcopy(self.grasp)
+        above.pose.position.z = self.param('waypoint_height')
+        return above
+
+    def move_above_grasp(self):
+        # follow_up = the descent, so the arm configuration suits both moves.
+        above = self.above_cable_pose()
+        a, b = above.pose.position, self.grasp.pose.position
+        self.move_to(above, follow_up=(b.x - a.x, b.y - a.y, b.z - a.z))
 
     def grip(self, width, require_object=False):
+        if self.param('gripper_interface') == 'control':
+            # Teensy OPEN/CLOSE: completion only, no measured width or object contact.
+            command = 'CLOSE' if require_object else 'OPEN'
+            self.call(self.gripper_control, GripperControl.Request(command=command))
+            return
         if not self.gripper.wait_for_server(timeout_sec=2.0):
             raise RuntimeError('Gripper action unavailable')
         goal = GripperCommand.Goal()
@@ -279,18 +384,12 @@ class MissionController(Node):
                 yaw = plug_tip_yaw(q_multiply(tf_q, (o.x, o.y, o.z, o.w)))
             except ValueError as ex:
                 raise RuntimeError(str(ex))
-            # Always the same way round (tip along -tool x). Gripping it the other way
-            # (turned 180 deg) saves wrist turning at the pickup but costs 180 deg more
-            # on the way to the port and back to home, so it never saves rotation over
-            # a cycle (grasp_flipped/tcp_at_port keep supporting it if ever needed).
-            self.grasp_flipped = False
+            # Always the same way round (tip along -tool x): insertion relies on it.
             q.x, q.y, q.z, q.w = pick_tool_q(yaw)
             self.get_logger().info('Plug tip direction %.1f deg; grasping across it' % math.degrees(yaw))
             return pose
-        self.grasp_flipped = False
         try:
-            # Default: keep the gripper orientation it has had since home (the cable is
-            # laid to match it); turning to the detected yaw is use_detected_yaw.
+            # Direction unresolved: keep the current gripper orientation.
             _, now_q = self.tcp_now()
             q.x, q.y, q.z, q.w = now_q
             return pose
@@ -316,55 +415,74 @@ class MissionController(Node):
         if stage == 'home':
             if self.param('start_home'):
                 self.call(self.named, MoveToNamed.Request(name='home', execute=True))
-        elif stage == 'observe_workspace':
-            self.workspace_goal = self.observe('workspace')
-            if self.workspace_goal.header.frame_id != self.param('frame'):
-                raise RuntimeError('Workspace waypoints must already be in mission frame')
-        elif stage == 'move_cable':
-            self.move_to(self.keep_orientation(self.workspace_goal.waypoint_1))
-            self.depth_after_ns = self.get_clock().now().nanoseconds
-        elif stage == 'observe_depth':
-            msg = self.observe('connector', self.depth_after_ns)
-            if msg.connector_type not in ('usb_a', 'rj45'):
-                raise RuntimeError('Unsupported connector type')
-            if msg.connector_id != self.workspace_goal.cable_id:
-                raise RuntimeError('Depth connector ID differs from selected workspace cable')
+        elif stage == 'scan_workspace':
+            scan_after = self.get_clock().now().nanoseconds
+            self.box = self.observe_box(scan_after)
+            self.update_scene(self.box)
+            msg = self.observe_cable(scan_after)
+            self.cable_scan = msg
             self.grasp = self.grasp_in_base(msg)
             self.connector_type = msg.connector_type
-            self.get_logger().info(f'Detected {msg.connector_type}')
+            self.get_logger().info(f'Scan: {msg.connector_type} cable, port box located')
+        elif stage == 'move_cable':
+            self.move_above_grasp()
+            self.depth_after_ns = self.get_clock().now().nanoseconds
+        elif stage == 'observe_depth':
+            # Close-up: much better position and direction than the view from home.
+            g = self.grasp.pose.position
+            msg = self.observe_cable(self.depth_after_ns, near=(g.x, g.y))
+            self.grasp = self.grasp_in_base(msg)
+            self.connector_type = msg.connector_type
+            self.get_logger().info(f'Close-up: {msg.connector_type} grasp refined')
         elif stage == 'open_gripper':
             self.grip(self.param('open_width'))
         elif stage == 'approach':
             if not self.param('pickup_orientation_calibrated'):
                 raise RuntimeError('Set pickup_orientation_calibrated after validating TCP/orientation')
-            pre = copy.deepcopy(self.grasp)
-            pre.pose.position.z += self.param('pregrasp_height')
-            self.move_to(pre)
+            # Correct for the close-up, still high up, then straight down.
+            self.move_above_grasp()
             self.move_to(self.grasp, cartesian=True)
         elif stage == 'close_gripper':
             self.grip(self.param('closed_width'), require_object=True)
             self.call(self.payload, SetBool.Request(data=True))
         elif stage == 'lift':
             lift = copy.deepcopy(self.grasp)
-            lift.pose.position.z += self.param('pregrasp_height')
+            lift.pose.position.z = self.param('waypoint_height')
             self.move_to(lift, cartesian=True)
-            self.move_to(self.keep_orientation(self.workspace_goal.waypoint_1))
         elif stage == 'move_fixture':
-            # Turn the gripper horizontal (insertion orientation) during this high
-            # transfer, so it never re-orients next to the port box.
-            # Turn the gripper horizontal (insertion orientation) during this high
-            # transfer, ending straight above the port; pre_insert then only descends.
-            # (Waypoint 2 itself is in front of the ports, on the robot side: with the
-            # gripper horizontal there the flange is too close to the robot base and the
-            # arm has to fold elbow-down.) follow_up = the descent, so the same arm
-            # configuration serves both.
-            staging, pre = self.staging_above_port()
-            a, b = staging.pose.position, pre.pose.position
-            self.move_to(staging, follow_up=(b.x - a.x, b.y - a.y, b.z - a.z))
+            # Waypoint 2: above the box from the scan, gripper still pointing down.
+            self.move_to(self.above_box_pose())
+            self.depth_after_ns = self.get_clock().now().nanoseconds
+        elif stage == 'observe_ports':
+            if self.param('port_source') == 'urdf':
+                self.port = self.urdf_port()
+            else:
+                self.box = self.observe_box(self.depth_after_ns)
+                self.update_scene(self.box)
+                self.port = self.detected_port(self.depth_after_ns)
+            xyz = self.port[0]
+            self.get_logger().info('%s port at (%.3f, %.3f, %.3f)' % (self.connector_type, *xyz))
+        elif stage == 'move_insert':
+            # Turn the gripper once, here, high above the port; the rest is straight
+            # down. Test each heading first so a blocked one never starts moving.
+            # follow_up = the descent, so the arm configuration suits both moves.
+            reason = 'no heading'
+            for q in self.port_headings():
+                staging, _ = self.staging_above_port(q)
+                # To the align height: the whole descent before contact is allowed.
+                a, b = staging.pose.position, self.tcp_at_port(self.param('align_height'), q).pose.position
+                follow_up = (b.x - a.x, b.y - a.y, b.z - a.z)
+                try:
+                    self.move_to(staging, follow_up=follow_up, execute=False)
+                except RuntimeError as ex:
+                    reason = str(ex)
+                    continue
+                self.move_to(staging, follow_up=follow_up)
+                self.port = (self.port[0], q)
+                break
+            else:
+                raise RuntimeError(f'Port cannot be reached in either heading: {reason}')
         elif stage == 'pre_insert':
-            # Free-space move rotates the TCP so the plug points along the port axis;
-            # follow_up makes MoveIt pick an arm configuration that can also do
-            # the straight descent (otherwise the wrist may meet the table).
             # Straight down from the staging pose: plug already pointing at the port.
             self.move_to(self.tcp_at_port(self.param('pre_insert_height')), cartesian=True)
             self.move_to(self.tcp_at_port(self.param('align_height')), cartesian=True)
@@ -432,7 +550,7 @@ class MissionController(Node):
             if self.rearm.service_is_ready():
                 self.call(self.rearm, Trigger.Request())
             self.sequence = Sequence()
-            self.workspace_goal = self.grasp = self.seated = self.connector_type = None
+            self.cable_scan = self.box = self.port = self.grasp = self.seated = self.connector_type = None
             response.success = True
             response.message = 'Sequence reset; motion latch rearmed; robot/grip/payload state unchanged'
         except Exception as ex:
@@ -475,7 +593,7 @@ class MissionController(Node):
                     self.perform()
                 except RuntimeError as ex:
                     # Repeat mode ends cleanly when no further cable is observed.
-                    if (stage == 'observe_workspace' and self.sequence.cycle > 0
+                    if (stage == 'scan_workspace' and self.sequence.cycle > 0
                             and 'No fresh' in str(ex)):
                         self.sequence.index = len(STEPS)
                         break

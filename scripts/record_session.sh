@@ -16,10 +16,9 @@ echo 'Missing topics are not fabricated; check ros2 bag info after recording.'
 exec ros2 bag record --storage sqlite3 --output "$output" \
   --qos-profile-overrides-path "$CABLEBOT_ROOT/src/cablebot_bringup/config/recording_qos.yaml" \
   "$@" \
-  /webcam/image_raw /webcam/camera_info /webcam/debug_image /webcam/detections \
   /camera/camera/color/image_raw /camera/camera/color/camera_info \
   /camera/camera/aligned_depth_to_color/image_raw \
   /camera/camera/aligned_depth_to_color/camera_info \
-  /depth/debug_image /workspace_waypoints /cable_pose /task_status \
+  /depth/debug_image /cable_pose /port_box_pose /port_pose /cablebot/markers /task_status \
   /gripper_state /gripper/telemetry \
   /tf /tf_static /rosout
