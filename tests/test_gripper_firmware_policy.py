@@ -14,30 +14,14 @@ class FirmwarePolicy(unittest.TestCase):
 #include "control_policy.h"
 #include "gripper_config.h"
 int main() {
-  assert(!limitsValid(config::ACTUATION_ENABLED, config::SHUNT_VERIFIED,
-    config::SHUNT_OHMS, config::MIN_PULSE_US, config::MAX_PULSE_US,
-    config::MAX_CURRENT_A, config::MIN_BUS_V, config::MAX_BUS_V, config::COMMAND_MS));
-  assert(limitsValid(true,true,0.1,1000,2000,1.0,4.8,6.0,1000));
-  assert(!limitsValid(true,false,0.1,1000,2000,1.0,4.8,6.0,1000));
-  assert(!limitsValid(true,true,0,1000,2000,1.0,4.8,6.0,1000));
-  assert(!limitsValid(true,true,0.1,2000,1000,1.0,4.8,6.0,1000));
-  assert(!limitsValid(true,true,0.1,1000,2000,0,4.8,6.0,1000));
-  assert(!limitsValid(true,true,0.1,1000,2000,1.0,4.8,27,1000));
-  assert(!limitsValid(true,true,0.1,1000,2000,1.0,4.8,6.0,3000));
-  assert(electricalHealthy(true,0.5,5.0,1.0,4.8,6.0));
-  assert(!electricalHealthy(true,1.0,5.0,1.0,4.8,6.0));
-  assert(!electricalHealthy(true,-1.0,5.0,1.0,4.8,6.0));
-  assert(!electricalHealthy(false,0.0,5.0,1.0,4.8,6.0));
-  assert(!electricalHealthy(true,NAN,5.0,1.0,4.8,6.0));
-  assert(!electricalHealthy(true,0.1,4.0,1.0,4.8,6.0));
-  assert(!electricalHealthy(true,0.1,7.0,1.0,4.8,6.0));
-  // Open-loop bypasses only electrical configuration/readiness.
-  assert(commandConfigValid(true,false,false,0,1000,2000,0,0,0,1000));
-  assert(!commandConfigValid(false,false,false,0,1000,2000,0,0,0,1000));
-  assert(!commandConfigValid(true,false,false,0,0,0,0,0,0,1000));
-  assert(!commandConfigValid(true,false,false,0,1000,2000,0,0,0,3000));
-  assert(!commandConfigValid(true,true,false,0.1,1000,2000,1,4.8,6,1000));
-  assert(commandConfigValid(true,true,true,0.1,1000,2000,1,4.8,6,1000));
+  assert(commandConfigValid(true,500,2500,1000));
+  assert(!commandConfigValid(false,500,2500,1000));
+  assert(!commandConfigValid(true,499,2500,1000));
+  assert(!commandConfigValid(true,500,2501,1000));
+  assert(!commandConfigValid(true,2000,1000,1000));
+  assert(!commandConfigValid(true,500,2500,3000));
+  assert(config::FSR_PIN == 14 && config::ADC_MAX == 4095);
+  assert(!config::HOME_ON_STARTUP && config::TELEMETRY_ENABLED);
   assert(sensorReady(false,false,true));
   assert(!sensorReady(true,false,false));
   assert(!sensorReady(true,true,true));
@@ -75,42 +59,41 @@ int main() {
   mode.disconnect();
   assert(!mode.selected && !mode.armed);
   assert(!mode.rearm(false,true,true));
-  assert(!contactConfigValid(false,true,0.6,1.5,200,150,50,1000));
-  assert(!contactConfigValid(true,false,0.6,1.5,200,150,50,1000));
-  assert(!contactConfigValid(true,true,0,1.5,200,150,50,1000));
-  assert(!contactConfigValid(true,true,1.5,1.5,200,150,50,1000));
-  assert(!contactConfigValid(true,true,0.6,1.5,200,50,50,1000));
-  assert(!contactConfigValid(true,true,0.6,1.5,200,150,50,400));
-  assert(contactConfigValid(true,true,0.6,1.5,200,150,50,1000));
-  CurrentContactDetector detector;
-  auto sample = [&](uint32_t now, float current, bool healthy = true) {
-    return detector.update(now,0,healthy,current,0.6,200,150,100);
+  assert(!contactConfigValid(false,600,200,150,50,1000));
+  assert(!contactConfigValid(true,0,200,150,50,1000));
+  assert(!contactConfigValid(true,4095,200,150,50,1000));
+  assert(!contactConfigValid(true,600,200,50,50,1000));
+  assert(!contactConfigValid(true,600,200,150,50,400));
+  assert(contactConfigValid(true,600,200,150,50,1000));
+  ForceContactDetector detector;
+  auto sample = [&](uint32_t now, float reading, bool healthy = true) {
+    return detector.update(now,0,healthy,reading,600,200,150,100);
   };
-  // Startup surge is ignored, and the sustain clock starts after blanking.
-  assert(!sample(50,1.0)); assert(!sample(100,1.0));
-  assert(!sample(150,1.0)); assert(!sample(200,0.7));
-  assert(!sample(250,0.7)); assert(!sample(300,0.7));
-  assert(sample(350,0.7));
+  // Initial settling is ignored, and the sustain clock starts after blanking.
+  assert(!sample(50,1000)); assert(!sample(100,1000));
+  assert(!sample(150,1000)); assert(!sample(200,700));
+  assert(!sample(250,700)); assert(!sample(300,700));
+  assert(sample(350,700));
   // Normal free-closing load never triggers contact.
   detector.reset();
-  for (uint32_t now=0; now<1000; now+=50) assert(!sample(now,0.2));
+  for (uint32_t now=0; now<1000; now+=50) assert(!sample(now,200));
   // A brief spike or dip resets the continuous dwell.
-  assert(!sample(1000,0.7)); assert(!sample(1050,0.2));
-  assert(!sample(1100,0.7)); assert(!sample(1150,0.7));
-  assert(!sample(1200,0.7)); assert(sample(1250,0.7));
-  // Invalid, missing or overcurrent-faulted readings cannot bridge the dwell.
+  assert(!sample(1000,700)); assert(!sample(1050,200));
+  assert(!sample(1100,700)); assert(!sample(1150,700));
+  assert(!sample(1200,700)); assert(sample(1250,700));
+  // Invalid, missing or faulted readings cannot bridge the dwell.
   detector.reset();
-  assert(!sample(200,0.7)); assert(!sample(250,NAN));
-  assert(!sample(300,0.7)); assert(!sample(350,2.0,false));
-  assert(!sample(400,0.7)); assert(!sample(550,0.7));
-  assert(!sample(600,0.7)); assert(!sample(650,0.7));
-  assert(sample(700,0.7));
-  // Signed shunt wiring and millis rollover use absolute current/unsigned time.
+  assert(!sample(200,700)); assert(!sample(250,NAN));
+  assert(!sample(300,700)); assert(!sample(350,4095,false));
+  assert(!sample(400,700)); assert(!sample(550,700));
+  assert(!sample(600,700)); assert(!sample(650,700));
+  assert(sample(700,700));
+  // Millis rollover uses unsigned time.
   detector.reset();
   const uint32_t start = 0xFFFFFF00;
   for (uint32_t offset=200; offset<350; offset+=50)
-    assert(!detector.update(start+offset,start,true,-0.7,0.6,200,150,100));
-  assert(detector.update(start+350,start,true,-0.7,0.6,200,150,100));
+    assert(!detector.update(start+offset,start,true,700,600,200,150,100));
+  assert(detector.update(start+350,start,true,700,600,200,150,100));
   assert(elapsed(0x20,0xFFFFFFF0,40));
   assert(!elapsed(0x20,0xFFFFFFF0,60));
 }

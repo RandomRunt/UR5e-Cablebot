@@ -1,327 +1,135 @@
-# Teensy servo gripper + INA219
+# Teensy 4.1 servo gripper with FSR
 
-Reference Arduino sketch for Teensy 4.1. ROS sends `OPEN`, `CLOSE`, `HOME`, `STOP`
-and `REARM` over USB serial. ROS supplies OPEN/CLOSE target angles; the Teensy owns calibrated pulse mapping,
-travel/electrical limits and command timing. HOME is fixed at 90 degrees. You can replace this sketch with your own Arduino code while
-keeping the JSON contract below. No new ROS package is needed. Optional current-based
-contact detection is available for CLOSE, separately from verified cable retention.
+The current sketch uses a bare two-wire FSR (nominal 0–5 kg range) and the pin-6
+servo. INA219 hardware, electrical telemetry and current cutoff have been removed.
+The FSR reports raw ADC counts, not calibrated kilograms/newtons or retained grip.
 
 ## Wiring
 
-| Connection | Wiring |
-| --- | --- |
-| Servo signal (orange/yellow) | Teensy pin 6 |
-| INA219 SDA / SCL | Teensy pins 18 / 19 (`Wire`) |
-| INA219 VCC / GND | Teensy 3.3 V / common GND |
-| INA219 VIN+ | External servo PSU positive |
-| INA219 VIN− | Servo red positive wire |
-| Servo brown/black | External servo PSU negative |
-| Common ground | Servo PSU negative, Teensy GND, INA219 GND |
+```text
+Teensy 3.3V ── FSR ──●── A0 (pin 14)
+                     │
+                   10 kΩ
+                     │
+                 Teensy GND
+```
 
-Power path: **external PSU + → INA219 VIN+ → shunt → VIN− → servo +**.
-The servo is powered by the external supply, not Teensy 3.3 V. INA219 VCC is its
-logic supply, separate from VIN+/VIN−. Use 3.3 V I²C pull-ups for Teensy 4.1.
-Verify the INA219 breakout shunt/current rating and external PSU against the
-actual servo current, including stalls, before powering the mechanism.
+Either FSR lead can be used. Power the servo from its suitable external PSU,
+with PSU negative, Teensy GND and divider GND connected. Servo signal is pin 6.
+Never connect the divider to the servo supply or 5V. Teensy inputs accept at most
+3.3V. Mount the FSR under a compliant pad in the jaw's force path. The 10 kΩ
+resistor is a starting value; evaluate sensitivity with the actual mounted jaw.
 
-The user identified a SunFounder 20 kg servo. SunFounder's SF3218MG product page
-lists a positional 270° servo and 4.8–7.2 V operation; confirm the exact label
-before using those specifications. A rated torque is not a calibrated gripping
-force or a current limit. This sketch deliberately supplies no guessed open,
-close pulse calibration. Angle defaults are provisional command coordinates.
+References: [PJRC Teensy 4.1](https://www.pjrc.com/store/teensy41.html),
+[FSR divider guide](https://learn.adafruit.com/force-sensitive-resistor-fsr/using-an-fsr).
 
-## Build and configure
+## Firmware setup
 
-Use Arduino IDE with Teensy board support, **Teensy 4.1**, **USB Type: Serial**,
-and **ArduinoJson 7**. `Servo` and `Wire` come with Teensy support. Open
-`teensy_gripper.ino`; keep both headers alongside it. The sketch reads INA219
-registers directly, so no Adafruit INA219 dependency is required.
+Install Teensyduino, select Teensy 4.1 and USB Type Serial, and install ArduinoJson
+7 and Servo. Open `teensy_gripper.ino` with both local headers alongside it.
+Review `gripper_config.h` before uploading. Existing nominal SF3218MG mapping is
+500–2500 µs over 0–270°; allowed mechanism commands remain 0–180°. These limits
+are not measured calibration. Actuation remains enabled for the requested bench
+setup. HOME is 90°, not measured homing. Startup HOME is now disabled, and periodic
+telemetry is enabled so sensor-only tests stay passive and ROS watchdogs work.
 
-In `gripper_config.h`:
+Acquisition explicitly uses 12-bit ADC (0–4095) with eight-sample averaging.
+Voltage is estimated using nominal 3.3V. Saturation at 4095 faults and detaches PWM;
+it is never accepted as contact. Zero is a valid unloaded reading: an unplugged
+FSR or short to ground cannot be distinguished from no pressure with this divider.
+There is no current/voltage protection or calibrated maximum-force cutoff.
+Use appropriate supply protection and inspect loading during bench tests.
 
-1. Verify `INA_ADDRESS` (provisional default `0x40`) and `SHUNT_OHMS` (provisional
-   `0.1`, often marked R100). Check against a known electrical load; then set
-   `SHUNT_VERIFIED=true`.
-2. Determine calibrated `MIN_PULSE_US` / `MAX_PULSE_US` and the corresponding
-   `SERVO_MIN_ANGLE_DEG` / `SERVO_MAX_ANGLE_DEG` for the exact servo.
-   Pulses must stay within the implementation's outer 500–2500 µs envelope;
-   that envelope is not a recommended sweep. Set `MIN_GRIPPER_ANGLE_DEG` /
-   `MAX_GRIPPER_ANGLE_DEG` to the mechanism's safe travel within that servo range.
-   OPEN/CLOSE targets now come from the serial `angle_deg` field, selected by ROS
-   `open_angle_deg` / `close_angle_deg` parameters. Firmware rejects missing,
-   nonnumeric, nonfinite and out-of-bounds targets. The fixed `HOME_ANGLE_DEG=90`
-   assumes approximately half-open; the firmware travel bounds must include 90.
-   Pulse conversion uses the calibrated servo range, not the narrower gripper
-   travel. For a 270° servo, 90° is not the midpoint of its electrical travel.
-3. Set supply bounds and `MAX_CURRENT_A` from measured operation and component
-   ratings. Choose `COMMAND_MS` (20–2000 ms), shorter than the host timeout.
-4. Set `ACTUATION_ENABLED=true` only after the above. Upload the sketch manually.
+## Simple bench tests (no ROS required)
 
-### Open-loop option (without INA219)
-
-Select the mode in ROS, using the **same flashed firmware**:
+Stop ROS and Serial Monitor first; use one serial owner. Flash the updated sketch.
+The Python tool uses only the system Python standard library and shared transport.
+Run from the repository root:
 
 ```bash
-# Sensor monitoring/protection (sensor must be connected and working):
-scripts/cablebot.sh gripper-serial \
-  -p use_ina219:=true -p command_enabled:=true
+# FSR only: press by hand; no REARM or servo movement. Optional new CSV file.
+/usr/bin/python3 firmware/test_gripper.py sensor --seconds 15 --csv /tmp/fsr-trial.csv
 
-# Open-loop motion (INA219 can be connected OR absent):
-scripts/cablebot.sh gripper-serial \
-  -p use_ina219:=false -p require_current_contact:=false -p command_enabled:=true
+# Servo only: FSR disabled; choose a mechanically safe angle yourself.
+/usr/bin/python3 firmware/test_gripper.py servo --rearm --command OPEN --angle-deg 100
+
+# Both: monitor force while commanding one bounded servo movement.
+/usr/bin/python3 firmware/test_gripper.py both --rearm --command CLOSE --angle-deg 80
 ```
 
-ROS sends `SET_SENSOR_MODE` at serial startup and requires an explicit matching
-acknowledgement. `use_ina219` defaults to true and is read-only while the node is
-running; stop/restart the node to change it. Integrated bringup reads it from
-`gripper_controller.ros__parameters.use_ina219` in central YAML.
+Angles above are examples, not travel calibration. Add `--device /dev/ttyACM1` if
+needed. Each invocation selects its mode and disarms before testing. Motion needs
+explicit `--rearm` and `--command`; it performs one command, never an automatic
+sweep or loop. Fresh mode-matching telemetry is required. Failure, timeout, Ctrl-C
+and normal exit request STOP. STOP detaches PWM and latches a fault; it does not
+remove servo power or guarantee stopping/holding. The next motion test explicitly
+rearms. Sensor-only mode can display readings while STOP remains latched; it
+never clears that latch. `--seconds` is observation time after command completion; servo movement
+remains limited to firmware `COMMAND_MS` (1000 ms).
 
-Firmware boots with no selected mode: it performs no INA219 initialisation or
-reads and allows no servo motion. Selecting false skips I2C entirely, even if the
-board is present. Selecting true initialises the INA219 and requires healthy
-readings for motion; missing/failing sensors do not trigger an automatic fallback.
-Runtime selection does not change compiled pulse/travel, shunt or electrical
-limits. Those still require calibration and upload, and firmware
-`ACTUATION_ENABLED=true` is required for either motion mode.
+## Calibrate contact
 
-Mode selection is rejected during a command. When idle it detaches PWM, clears
-contact history and disarms motion, without clearing an existing fault. Inspect
-and explicitly send `gripper-rearm` before moving. USB disconnect clears the
-selection/arming state. An old sketch that does not acknowledge the mode cannot
-be used with this host; flash this updated sketch once before switching modes
-from ROS. Later mode changes need only a node restart.
+1. Leave `FORCE_CONTACT_ENABLED=false`. Record unloaded readings, jaw/pad preload,
+   free closing and gentle cable contact with repeated `sensor`/`both` trials.
+2. Choose a raw ADC threshold that reliably separates cable contact from preload
+   and noise. Do not map 0–4095 linearly to 0–5 kg. Sensor mounting and response
+   determine the measured threshold; no threshold is supplied here.
+3. Set `CONTACT_THRESHOLD_ADC` to your measured value (1–4094), set
+   `FORCE_CONTACT_ENABLED=true`, review timing and reflash. Default threshold 0
+   deliberately prevents enabling contact detection without calibration.
+4. Run `both --rearm --command CLOSE --angle-deg <safe-angle> --require-contact`.
+   CLOSE ignores the first 200 ms and requires 150 ms of consecutive high samples
+   at 50 ms intervals. Dips, invalid samples and long gaps reset the dwell. It
+   detaches PWM on contact; timeout without contact returns failure.
 
-Open-loop mode automatically disables current-contact detection even if
-`CURRENT_CONTACT_ENABLED=true` was compiled. ROS refuses the incompatible
-combination `use_ina219=false` and `require_current_contact=true`. Sensor mode,
-selected-state and electrical readings are exposed in `/gripper/telemetry`.
+Detection applies to CLOSE only. It is jaw contact, not proof of cable retention
+once PWM is detached. No continuous hold or force regulation is implemented.
 
-Telemetry continues at the normal interval with `valid=false`, null electrical
-values, `shunt_verified=false` and an explicit OPEN LOOP detail. That is intentional
-absence of measurements, not stale communication. A disconnected serial link
-still triggers the host watchdog. This mode provides timed open-loop closure,
-not confirmed gripping or guaranteed holding during carry; it does not enable the
-mission's measured-width action. HOME commands the assumed 90° half-open reference.
+## ROS 2 Humble
 
-The breakout's fitted shunt is the resistor used by this code; do **not** add a
-second shunt. Check its marking/specification (`R100` means 0.1 ohm) and rating,
-then set `SHUNT_OHMS` accordingly when INA219 mode is enabled. Different breakouts
-can use different resistances or power ratings.
-
-Defaults permit telemetry but refuse actuation. After calibration and explicit
-`ACTUATION_ENABLED=true`, `HOME_ON_STARTUP=true` commands 90° once after host
-sensor selection, explicit REARM and readiness checks. This startup motion is controlled by firmware,
-independently of ROS's `command_enabled` service gate. Set `HOME_ON_STARTUP=false`
-to require an explicit HOME command instead. A valid explicit OPEN/CLOSE/HOME
-supersedes pending startup homing; STOP cancels it. Commands during an active
-startup home receive Busy; wait at least `COMMAND_MS` before a bench command.
-Startup completion uses unsolicited ID 0, ignored by host transactions. Homing is
-an open-loop reference command and detaches PWM when its timed window ends.
-Before shunt verification, telemetry explicitly says the current/power scaling is
-provisional (`shunt_verified=false`); `valid` means the register read/range check
-succeeded, not that calibration was measured.
-
-The Teensy samples every 50 ms and sends telemetry every 100 ms. Current is signed
-shunt voltage / configured resistance; power is **load-side bus voltage × current**.
-The code checks I²C read failure, conversion-ready, overflow/shunt saturation,
-voltage limits and absolute current limits. Limit/sensor failures latch a fault.
-This is software protection at the sampling rate, not an electrical protection
-circuit or validated hard real-time cutoff; Wire transactions and servo mechanics
-still require real-board testing. Brief current peaks may be missed.
-
-## USB JSON contract
-
-One JSON object per newline, USB serial at nominal 115200 baud. IDs are unsigned
-integers; ID 0 is reserved for asynchronous STOP and startup-home completion. Do not print free-form debug
-text into this stream. Telemetry and replies may interleave.
-
-```json
-{"cmd":"SET_SENSOR_MODE","use_ina219":true,"id":10}
-{"id":10,"ok":true,"completed":true,"sensor_mode_selected":true,"ina219_enabled":true}
-{"cmd":"REARM","id":11}
-{"cmd":"OPEN","angle_deg":145.0,"id":1}
-{"id":1,"ok":true,"completed":true,"reason":"Command window complete; jaw position/grip unmeasured"}
-{"cmd":"CLOSE","angle_deg":35.0,"id":2}
-{"cmd":"HOME","id":3}
-{"cmd":"STOP","id":0}
-{"cmd":"REARM","id":4}
-{"id":4,"ok":false,"completed":false,"error":"Configuration/sensor/limits not ready"}
-```
-
-Every new USB session must first select `SET_SENSOR_MODE` and explicitly REARM
-before movement. The selection acknowledgement reports the selected mode, not
-calibration or successful physical I2C measurements. OPEN/CLOSE require `angle_deg`. HOME omits it and always targets 90°; supplying
-an angle with HOME is rejected. Old angle-free OPEN/CLOSE senders must be updated
-alongside this firmware. Only one command runs at once. Send completion after the command window ends;
-`ok:true` without `completed:true` is insufficient for the ROS high-level service.
-Telemetry is sent while idle and moving, not only after a command:
-
-```json
-{"event":"telemetry","mcu_time_ms":1234,"valid":true,"shunt_verified":true,"actuator_enabled":false,"fault":false,"bus_voltage_v":6.0,"shunt_voltage_mv":20.0,"current_a":0.2,"power_w":1.2,"commanded_pulse_us":1500,"detail":"Example only"}
-```
-
-The sample numbers are illustrative. Invalid electrical values are JSON `null`.
-`commanded_pulse_us` is a command, never measured servo angle or jaw width.
-`actuator_enabled` means the PWM signal is attached; it does not report PSU state.
-
-`STOP` detaches the servo signal and latches a stop, interrupting an active
-command. Disconnecting USB while active, malformed/overlong input and sensor/limit
-faults also detach. After inspection, `REARM` clears a fault only with a valid
-configuration and, when INA219 is enabled, fresh healthy electrical readings. Completed commands also detach
-after the configured duration. **Detaching PWM does not disconnect external power
-or guarantee the physical behaviour of the servo.** No continuous holding force
-is guaranteed; do not use these timed commands for autonomous carry.
-
-`HOME` commands the pulse corresponding to 90°; there is no limit switch/encoder,
-so it is not measured homing. `CLOSE` completion/current rise is not proof of grip.
-The sketch explicitly rejects the legacy `MOVE` jaw-width command: it cannot
-supply measured width or confirmed retention with the currently described sensors.
-
-## ROS bench use (no robot/cameras needed)
-
-Build the workspace, stop duplicate serial owners, then in terminal 1:
-
-```bash
-scripts/cablebot.sh gripper-serial \
-  -p serial_device:=/dev/ttyACM0 -p command_enabled:=true \
-  -p open_angle_deg:=145.0 -p close_angle_deg:=35.0
-```
-
-The angles above are examples; set them for your measured mechanism. Integrated
-bringup reads `gripper_controller.ros__parameters.open_angle_deg` and
-`close_angle_deg` from the central YAML. They default to 180.0/0.0 respectively.
-You can also change them without reflashing; the next command uses the new value:
-
-```bash
-ros2 param set /gripper_controller open_angle_deg 145.0
-ros2 param set /gripper_controller close_angle_deg 35.0
-```
-
-In terminal 2, inspect readings, REARM, then wait for any startup homing window
-to finish before commanding the gripper:
-
-```bash
-scripts/cablebot.sh gripper-telemetry
-# After configuring/flashing the MCU and inspecting the mechanism:
-scripts/cablebot.sh gripper-rearm
-scripts/cablebot.sh gripper-open
-scripts/cablebot.sh gripper-close
-scripts/cablebot.sh gripper-home
-scripts/cablebot.sh gripper-stop
-```
-
-Prefer `/dev/serial/by-id/...` over an unstable tty name. `command_enabled` defaults
-to false and gates OPEN/CLOSE/HOME; STOP remains available in serial mode.
-`/gripper/control` is `cablebot_interfaces/srv/GripperControl`;
-`/gripper/stop` and `/gripper/rearm` use `std_srvs/srv/Trigger`.
-STOP service success means the host sent a request; it does not await a physical
-stop acknowledgement. `/gripper/telemetry` uses `GripperTelemetry` and reports
-stale readings as invalid/faulted (host receipt timestamp). Mock/disabled modes do
-not invent INA219 measurements. Use an external recorder if collecting gripper
-bench data alone; the normal camera recorder preflight still requires cameras.
-
-The existing `/gripper_command` action and `grip WIDTH EFFORT` command retain their
-measured-width/grip contract. They are not mapped to these high-level commands.
-The current mission therefore cannot complete a real pickup with this reference
-firmware. Add measured position/retention evidence and a validated grasp/holding
-policy before integrating autonomous pickup; an INA219 alone cannot distinguish
-an object from a jam or end stop.
-
-## Current-based contact detection for CLOSE
-
-This opt-in bench feature detects **sustained electrical load**, not a confirmed
-cable or retained grip. It does not satisfy the mission's measured-width/object
-contract and does not set `/gripper_state.object_detected`.
-
-1. Leave `CURRENT_CONTACT_ENABLED=false` while collecting the labelled current
-   trials in the [calibration guide](../CURRENT_CALIBRATION.md). Review the raw
-   current traces after motor startup. Choose a threshold above normal empty
-   closing load and below the load consistently observed during cable contact.
-   If those ranges overlap, current alone cannot provide a useful distinction.
-   Do not use the overcurrent cutoff candidate as your contact threshold.
-2. Configure verified shunt/servo calibration and electrical limits,
-   then `CONTACT_CURRENT_A` to your measured threshold; launch ROS with `use_ina219=true`. It must be positive and
-   strictly below `MAX_CURRENT_A`. Set `CURRENT_CONTACT_ENABLED=true` and upload.
-   No threshold is guessed in this repository (`CONTACT_CURRENT_A=0` by default).
-3. `CONTACT_IGNORE_MS` defaults to 200 ms to exclude startup current; choose this
-   from your traces. `CONTACT_SUSTAIN_MS` defaults to 150 ms and must span at least
-   two sampling intervals (three high samples for a 100 ms dwell at 50 ms sampling).
-   Ignore plus dwell plus one sample must fit strictly inside `COMMAND_MS`.
-   The interval settings are provisional until tested on your mechanism.
-4. CLOSE checks every healthy 50 ms sample after the ignore window. Current must
-   stay at or above the threshold for the dwell. A low reading or an excessive
-   sampling gap restarts the dwell. Sensor/electrical faults stop and clear the
-   observation; overcurrent is never counted as contact.
-5. On contact, firmware detaches PWM immediately and completes CLOSE with
-   `contact_checked=true`, `current_contact_detected=true`. If the command window
-   expires first, it detaches PWM and returns `ok=false`, `completed=true`,
-   `contact_checked=true`, `current_contact_detected=false`. Enabled detection with
-   invalid sensor/threshold/timing configuration rejects CLOSE before movement.
-
-Optional strict ROS bench use, after rebuilding interfaces and flashing:
-
-```bash
-scripts/cablebot.sh gripper-serial \
-  -p serial_device:=/dev/ttyACM0 -p command_enabled:=true \
-  -p open_angle_deg:=145.0 -p close_angle_deg:=35.0 \
-  -p require_current_contact:=true
-# Another sourced terminal, after inspection/rearm:
-scripts/cablebot.sh gripper-close
-scripts/cablebot.sh gripper-telemetry
-```
-
-Example angles only. `require_current_contact=true` adds `require_contact:true` to
-CLOSE and fails if the response lacks both contact flags, including legacy firmware
-that only reports command completion. Firmware rejects such a request when its
-contact detector is disabled. This setting also exists under
-`gripper_controller.ros__parameters` in central YAML and defaults to false.
-
-`/gripper/control` responses expose `contact_checked` and
-`current_contact_detected` separately from command `success`/`reason`. Telemetry
-contains the selected-state/INA219 mode, those flags plus `contact_command_id`, referring to the last observed
-CLOSE. New motion, STOP, REARM or a sensor fault clears that history; communication
-staleness also clears it on the host. A historical observation is **not** a live
-retention signal after PWM detaches. OPEN/HOME do not perform contact detection.
-
-The added ROS service/message fields require rebuilding `cablebot_interfaces`,
-`cablebot_gripper` and downstream consumers before restarting ROS nodes:
+Rebuild interfaces and consumers after this breaking interface/protocol change:
 
 ```bash
 source /opt/ros/humble/setup.bash
 PYTHONNOUSERSITE=1 colcon build --symlink-install
 source scripts/env.sh
+scripts/cablebot.sh gripper-serial -p use_fsr:=true -p command_enabled:=true
+# In another sourced terminal, inspect telemetry before rearming:
+ros2 topic echo /gripper/telemetry
+scripts/cablebot.sh gripper-rearm
+scripts/cablebot.sh gripper-open
+# After calibrating and enabling firmware detection, enable strict CLOSE with:
+# -p require_force_contact:=true
 ```
 
-Even a sustained rise could mean a jam or end stop. Validate true/false detections
-against independently observed contact and actual jaw position. Keep target
-travel away from mechanism stops. Continuing to hold and verifying retention
-would require a separately validated holding/control policy and additional
-feedback. This feature retains bounded commands and PWM detach; it does not add
-continuous squeezing, lift validation or autonomous pickup.
+`use_fsr` defaults true and is read-only until restart. `use_fsr:=false` explicitly
+selects timed open-loop commands and requires `require_force_contact:=false`.
+Old `use_ina219` / `require_current_contact` settings must be removed from local
+YAML. Shared config retains command_enabled=false and strict contact=false.
 
-## Current calibration tool
+## Serial contract
 
-See [current calibration](../CURRENT_CALIBRATION.md) for the repository's
-`firmware/calibrate_gripper.py` tool. It records idle, opening, empty-closing and
-cable-grip trials over the existing USB telemetry protocol, saves CSV/JSON and
-summarises repeated measurements. Motion is explicit; it does not bypass firmware
-limits, implicitly REARM, infer grip or change settings. `--rearm` is an explicit
-per-trial option after bench inspection. Disable firmware
-startup homing before passive sensor checks.
+New firmware and host must be used together. JSON lines at 115200 baud:
 
-## Checks and outstanding validation
-
-```bash
-/usr/bin/python3 tests/test_gripper_transport.py
-/usr/bin/python3 tests/test_gripper_firmware_policy.py  # native policy only
-source scripts/env.sh
-/usr/bin/python3 tests/test_gripper_serial.py           # PTY, no Teensy
+```json
+{"cmd":"SET_SENSOR_MODE","use_fsr":true,"id":1}
+{"cmd":"REARM","id":2}
+{"cmd":"CLOSE","angle_deg":80,"require_contact":true,"id":3}
+{"cmd":"STOP","id":4}
 ```
 
-Native policy/PTY checks do not compile the entire sketch for Teensy or validate
-wiring, current accuracy, pulse positions, timing, grip or motor behaviour.
+Mode selection acknowledges `sensor_mode_selected` and `fsr_enabled`, disarms and
+preserves latched faults. No sampling occurs before mode selection or in explicit
+open-loop mode. Motion requires REARM, fresh valid samples when FSR is selected,
+valid angle/pulse configuration and no fault. Switching while active is rejected.
+Replies include `id`, `ok`, `completed`, `contact_checked` and
+`force_contact_detected`. ACK alone never means completion. Telemetry includes
+`force_raw_adc`, `force_voltage_v`, mode, validity, fault, commanded pulse,
+PWM activity and historical CLOSE contact with `contact_command_id`.
+OPEN/HOME/STOP/REARM/new commands and faults clear contact history.
 
-Sources: [PJRC Servo](https://www.pjrc.com/teensy/td_libs_Servo.html),
-[PJRC I²C pin assignment](https://www.pjrc.com/teensy/td_libs_Wire.html),
-[TI INA219 register/scaling reference](https://www.ti.com/lit/ds/symlink/ina219.pdf),
-[SunFounder SF3218MG](https://www.sunfounder.com/products/20kg-high-torque-servo).
+The existing measured-width `MOVE` action is still explicitly rejected by this
+reference sketch. FSR contact does not manufacture jaw width or mission retention
+feedback. Mission execution, calibration and collision gates are unchanged.
+The updated sketch compiled for Teensy 4.1 using the installed Teensy toolchain.
+Flashing and physical validation remain required.

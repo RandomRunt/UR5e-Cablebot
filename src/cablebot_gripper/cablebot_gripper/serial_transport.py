@@ -37,13 +37,13 @@ class SerialTransport:
                 data = data[count:]
 
     def select_sensor_mode(self, enabled, timeout):
-        """Select firmware I2C policy without arming or actuating the servo."""
+        """Select firmware FSR sampling policy without arming or actuating the servo."""
         if type(enabled) is not bool:
-            raise ValueError('use_ina219 must be boolean')
-        reply = self.request(dict(cmd='SET_SENSOR_MODE', use_ina219=enabled), timeout)
+            raise ValueError('use_fsr must be boolean')
+        reply = self.request(dict(cmd='SET_SENSOR_MODE', use_fsr=enabled), timeout)
         if (reply.get('ok') is not True or reply.get('completed') is not True
                 or reply.get('sensor_mode_selected') is not True
-                or reply.get('ina219_enabled') is not enabled):
+                or reply.get('fsr_enabled') is not enabled):
             raise RuntimeError('Sensor-mode selection failed; updated firmware required: ' + str(reply))
         return reply
 

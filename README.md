@@ -4,12 +4,12 @@ UR5e cable handling on Ubuntu 22.04 LTS and ROS 2 Humble. The implemented missio
 
 ## Camera roles
 
-- **Webcam:** locate the cable and port fixture in the scene and generate coarse staging waypoints using measured table calibration. The fixture waypoint includes a configurable XY standoff.
+- **D435-only operation:** webcam acquisition and its waypoint detector are disabled by default. The old webcam code remains available for legacy use. The mission still requires `/workspace_waypoints`; a D435-based staging/fixture waypoint replacement is not implemented, so the physical mission cannot progress without a valid replacement publisher.
 - **D435 RGB-D:** identify and localise the connector; the same RGB/depth pipeline is the intended home for individual port identification. **Port detection is currently unimplemented.** Black-object mode observes cable shape but cannot identify connector type and is rejected by the mission.
 
 ```mermaid
 flowchart LR
-    W[Webcam / V4L2] --> P[Workspace detector]
+    W[Legacy webcam — disabled] -.-> P[Legacy workspace detector]
     D[D435 / realsense2_camera] --> R[RGB-D detector]
     P -->|/workspace_waypoints| M[Mission]
     R -->|/cable_pose| M
@@ -32,7 +32,7 @@ The diagram shows the seven packages, independent nodes, camera feeds, mission i
 | `cablebot_perception` | Independent webcam waypoint and D435 RGB-D nodes, shared segmentation/projection algorithms |
 | `cablebot_mission` | Eight-stage mission, manual stepping, task action and stop/reset handling |
 | `cablebot_motion` | C++ MoveIt motion endpoint, execution gates and held-object collision proxy |
-| `cablebot_gripper` | Disabled/mock/serial gripper action, high-level Teensy commands and INA219 telemetry |
+| `cablebot_gripper` | Disabled/mock/serial gripper action, high-level Teensy commands and FSR raw ADC telemetry |
 | `cablebot_bringup` | Integrated and independent launches, central YAML, RViz, recording and explicit synthetic backend |
 
 Nodes remain independently runnable even when they share a package. Node names (`port_locator`, `cable_pose_estimator`, `mission_controller`, `motion_controller`, `gripper_controller`), topics and YAML keys are unchanged.
@@ -55,8 +55,7 @@ When upgrading an existing checkout, use a clean Humble terminal and move old `b
 scripts/cablebot.sh sim        # home: fake UR5e, table/boundaries, RViz; no devices
 scripts/cablebot.sh pickup     # integrated: robot, cameras and mission; plan-only defaults
 scripts/cablebot.sh capture    # stationary recording setup; execution disabled
-scripts/cablebot.sh record     # requires live camera frames before recording
-scripts/cablebot.sh webcam -p device:=/dev/video0
+scripts/cablebot.sh record     # requires live D435 colour + aligned depth
 scripts/cablebot.sh workspace
 scripts/cablebot.sh depth
 ```
@@ -96,7 +95,7 @@ scripts/cablebot.sh linear 0.40 0.10 0.30
 
 Fake mode now includes the Burger Bot reference table and four thin collision boxes (back, side, front and ceiling), plus a folded startup pose below the ceiling. These are simulation reference dimensions, not measured Cablebot geometry. `scene_ready` asserts readiness of the simulated scene. The separate `mock` command tests mission sequencing with synthetic responses; it does not animate the robot.
 
-See [PICKUP_TESTING.md](docs/PICKUP_TESTING.md) for independent tests, configuration, calibration, real robot setup, motion gates and hardware limitations. The [Teensy gripper guide](firmware/teensy_gripper/README.md) covers OPEN/CLOSE/HOME commands, pin-6 servo control and INA219 voltage/current/power telemetry. Actuation requires verified firmware configuration; measured jaw/grip feedback and hardware validation remain outstanding. Measured camera/TCP calibration and validated collision geometry are required before pickup.
+See [PICKUP_TESTING.md](docs/PICKUP_TESTING.md) for independent tests, configuration, calibration, real robot setup, motion gates and hardware limitations. The [Teensy gripper guide](firmware/teensy_gripper/README.md) covers OPEN/CLOSE/HOME commands, pin-6 servo control and FSR readings on A0. Actuation requires verified firmware configuration; measured jaw/grip feedback and hardware validation remain outstanding. Measured camera/TCP calibration and validated collision geometry are required before pickup.
 
 The [original design proposal](docs/ORIGINAL_DESIGN.md) is a historical reference; the system diagram above reflects the current package/runtime architecture. Future port identification, insertion/contact monitoring and seating verification require implementation and validation; reserved interface definitions do not establish working behaviour.
 
@@ -138,4 +137,4 @@ scripts/cablebot.sh gripper-home
 scripts/cablebot.sh gripper-stop
 ```
 
-No robot or cameras are needed for these commands. High-level completion is not measured grip; the existing mission's jaw-width/grip action remains separate. INA219 data is electrical telemetry, not grasp confirmation.
+No robot or cameras are needed for these commands. High-level completion is not measured grip; the existing mission's jaw-width/grip action remains separate. FSR data reports contact loading; retained grip remains unverified.

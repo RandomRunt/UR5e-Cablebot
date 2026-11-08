@@ -16,7 +16,7 @@ from launch_ros.substitutions import FindPackageShare
 def start(context):
     defaults = {
         'robot_mode': 'fake', 'robot_ip': '', 'robot_calibration': '',
-        'launch_robot': 'true', 'launch_webcam': 'true', 'launch_d435': 'true',
+        'launch_robot': 'true', 'launch_webcam': 'false', 'launch_d435': 'true',
         'launch_perception': 'true', 'launch_gripper': 'true', 'launch_mission': 'true',
         'simulation_scene': 'auto', 'end_effector_stub': 'false',
         'launch_rviz': 'true', 'webcam_device': '/dev/video0',
@@ -52,7 +52,7 @@ def start(context):
         ('robot', 'robot_sim', ['robot_mode', 'robot_ip', 'robot_calibration', 'launch_rviz', 'pickup_config', 'tcp_link', 'execute', 'scene_ready', 'simulation_scene', 'end_effector_stub']),
         ('webcam', 'webcam', ['webcam_device', 'webcam_width', 'webcam_height']),
         ('d435', 'd435', ['d435_serial']),
-        ('perception', 'perception', ['webcam_calibration', 'pickup_config']),
+        ('perception', 'perception', ['launch_webcam', 'webcam_calibration', 'pickup_config']),
         ('gripper', 'gripper', ['gripper_mode', 'gripper_serial', 'pickup_config']),
         ('mission', 'mission', ['pickup_config', 'pickup_orientation_calibrated', 'tcp_z_offset']),
     ]:

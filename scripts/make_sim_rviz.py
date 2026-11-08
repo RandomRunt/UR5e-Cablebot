@@ -2,8 +2,7 @@
 """Create cablebot_sim.rviz without RViz's file dialog.
 
 Copies the ROS 2 Humble UR MoveIt RViz config, enables world/scene geometry,
-and adds two Image displays
-(webcam and D435). Usage:
+and adds a D435 Image display. Usage:
     python3 scripts/make_sim_rviz.py [OUTPUT_PATH]
 Default output: src/cablebot_bringup/config/cablebot_sim.rviz
 """
@@ -15,7 +14,6 @@ import yaml
 from ament_index_python.packages import get_package_share_directory
 
 IMAGES = [
-    ('Webcam', '/webcam/image_raw'),
     ('D435', '/camera/camera/color/image_raw'),
 ]
 

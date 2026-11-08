@@ -2,19 +2,6 @@
 #include <stdint.h>
 #include <math.h>
 
-inline bool limitsValid(bool enabled, bool shuntVerified, float shunt,
-                        uint16_t lo, uint16_t hi, float amps, float minV, float maxV,
-                        uint32_t duration) {
-  return enabled && shuntVerified && isfinite(shunt) && shunt > 0 &&
-    lo >= 500 && hi <= 2500 && lo < hi && isfinite(amps) && amps > 0 &&
-    isfinite(minV) && isfinite(maxV) && minV > 0 && maxV > minV && maxV <= 26 &&
-    duration >= 20 && duration <= 2000;
-}
-inline bool electricalHealthy(bool valid, float current, float busV,
-                              float maxA, float minV, float maxV) {
-  return valid && isfinite(current) && isfinite(busV) &&
-    fabsf(current) < maxA && busV >= minV && busV <= maxV;
-}
 inline bool elapsed(uint32_t now, uint32_t start, uint32_t duration) {
   return uint32_t(now - start) >= duration;  // millis() rollover-safe.
 }
@@ -32,39 +19,31 @@ inline uint16_t anglePulse(float angle, float servoLo, float servoHi,
   return uint16_t(lroundf(pulseLo + (angle - servoLo) *
                         (pulseHi - pulseLo) / (servoHi - servoLo)));
 }
-inline bool commandConfigValid(bool enabled, bool useIna, bool shuntVerified,
-    float shunt, uint16_t lo, uint16_t hi, float amps, float minV, float maxV,
-    uint32_t duration) {
-  if (!enabled || lo < 500 || hi > 2500 || lo >= hi ||
-      duration < 20 || duration > 2000) return false;
-  return !useIna || limitsValid(enabled, shuntVerified, shunt, lo, hi,
-                               amps, minV, maxV, duration);
+inline bool commandConfigValid(bool enabled, uint16_t lo, uint16_t hi, uint32_t duration) {
+  return enabled && lo >= 500 && hi <= 2500 && lo < hi &&
+    duration >= 20 && duration <= 2000;
 }
-inline bool sensorReady(bool useIna, bool healthy, bool stale) {
-  return !useIna || (healthy && !stale);
+inline bool sensorReady(bool useFsr, bool healthy, bool stale) {
+  return !useFsr || (healthy && !stale);
 }
-
-// Electrical contact heuristic only; does not distinguish cable/jam/end stop.
-inline bool contactConfigValid(bool useIna, bool shuntVerified, float threshold,
-    float maxCurrent, uint32_t ignoreMs, uint32_t sustainMs, uint32_t sampleMs,
-    uint32_t commandMs) {
-  return useIna && shuntVerified && isfinite(threshold) && threshold > 0 &&
-    isfinite(maxCurrent) && threshold < maxCurrent && sampleMs > 0 && sampleMs <= 1000 &&
-    ignoreMs >= sampleMs && sustainMs >= 2 * sampleMs &&
-    uint64_t(ignoreMs) + sustainMs + sampleMs < commandMs;
+inline bool contactConfigValid(bool useFsr, float threshold, uint32_t ignoreMs,
+    uint32_t sustainMs, uint32_t sampleMs, uint32_t commandMs) {
+  return useFsr && isfinite(threshold) && threshold > 0 && threshold < 4095 &&
+    sampleMs > 0 && sampleMs <= 1000 && ignoreMs >= sampleMs &&
+    sustainMs >= 2 * sampleMs && uint64_t(ignoreMs) + sustainMs + sampleMs < commandMs;
 }
-class CurrentContactDetector {
+class ForceContactDetector {
   bool tracking = false, sampled = false;
   uint32_t aboveSince = 0, lastSample = 0;
  public:
   void reset() { tracking = sampled = false; }
-  bool update(uint32_t now, uint32_t commandStart, bool healthy, float amps,
+  bool update(uint32_t now, uint32_t commandStart, bool healthy, float reading,
       float threshold, uint32_t ignoreMs, uint32_t sustainMs, uint32_t maxGapMs) {
     const bool gap = sampled && uint32_t(now - lastSample) > maxGapMs;
     lastSample = now; sampled = true;
     if (gap) tracking = false;
-    if (!healthy || !isfinite(amps) || !isfinite(threshold) || threshold <= 0 ||
-        !elapsed(now, commandStart, ignoreMs) || fabsf(amps) < threshold) {
+    if (!healthy || !isfinite(reading) || !isfinite(threshold) || threshold <= 0 ||
+        !elapsed(now, commandStart, ignoreMs) || reading < threshold) {
       tracking = false; return false;
     }
     if (!tracking) { tracking = true; aboveSince = now; }

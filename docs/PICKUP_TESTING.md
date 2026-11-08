@@ -4,10 +4,10 @@ This implementation stops with the cable **held at the fixture staging waypoint*
 
 See the [editable system diagram](../system_architecture.drawio) and
 [PNG preview](../system_architecture.drawio.png) for package/node and interface details.
-The 2026-11-03 review includes sensor-mode/angle commands and the reference
-firmware mission-grip limitation. Its bench note reflects the current
-`TELEMETRY_ENABLED=false` setting: restore telemetry and reflash before ROS
-gripper commands, which require fresh matching sensor-mode telemetry.
+The diagram's 2026-11-03 gripper sensor/telemetry annotations predate the FSR
+migration. Use the [current gripper guide](../firmware/teensy_gripper/README.md)
+for the A0 FSR wiring, protocol and configuration. Telemetry is now enabled and
+automatic startup HOME is disabled.
 
 There are three independent boundaries:
 
@@ -460,9 +460,15 @@ Do not run this extra gripper server alongside the full mock launch, which alrea
 
 ### Teensy 4.1 USB serial
 
-The current reference hardware is Teensy 4.1, pin-6 SunFounder 20 kg servo, and an INA219 on pins 18/19 with 3.3 V logic and an external servo PSU. The [gripper bench guide](../firmware/teensy_gripper/README.md) documents wiring, firmware setup, high-level OPEN/CLOSE/HOME/STOP commands and continuous `/gripper/telemetry` readings. Your own Arduino code can implement the same JSON contract. The reference sketch defaults to actuation disabled until pulse positions, shunt scaling and electrical limits are verified.
+The current reference hardware is Teensy 4.1, a pin-6 SunFounder 20 kg servo and
+a bare two-wire FSR: 3.3V → FSR → A0 (pin 14), with 10 kΩ from A0 to GND.
+The servo uses an external PSU with common ground. The
+[gripper bench guide](../firmware/teensy_gripper/README.md) documents wiring,
+configuration, direct USB tests, ROS commands and raw ADC telemetry. INA219
+measurements and current cutoff have been removed; calibrate FSR contact on the
+mounted jaw. No sensor force conversion or retention validation is supplied.
 
-The legacy MOVE protocol below still requires measured jaw position and grip evidence; this servo/INA219 reference explicitly refuses it. High-level commands do not satisfy the mission's grip contract. Physical operation and Teensy compilation remain unverified.
+The legacy MOVE protocol below still requires measured jaw position and grip evidence; this servo/FSR reference explicitly refuses it. High-level commands do not satisfy the mission's grip contract. Physical operation and Teensy compilation remain unverified.
 
 Protocol: newline-delimited JSON, USB Serial, default 115200 baud:
 
@@ -661,20 +667,25 @@ safe connector grasp selection require further perception work. Set
 
 ## 10. Camera/perception data collection with rosbag
 
-Today's capture target is both real camera feeds, aligned depth and intrinsics,
-webcam marker pixels/debug images, connector XYZ/classification, workspace
-waypoints (when calibrated), mission status and TF. No full pickup is required.
-Build first after adding the capture launch file. Connect the webcam and D435;
-stop other camera acquisition processes. In the last hardware check only the
-built-in webcam was detected; the D435 still needs to be connected and tested.
+Webcam acquisition and its waypoint node are disabled by default. The legacy
+mission still requires `/workspace_waypoints`; D435-based staging/fixture
+waypoint generation is not implemented. Do not step the physical mission without
+a valid replacement publisher. Legacy webcam sections elsewhere in this guide
+apply only to explicit opt-in operation.
+
+The recording target is D435 colour, aligned depth and intrinsics, depth debug
+images, connector observations, mission status and TF. Webcam footage, webcam
+camera-info, detections and debug images are excluded. Workspace waypoints are
+still recorded when another valid publisher supplies them. No full pickup is required.
+Connect the D435 and stop duplicate camera acquisition processes.
 
 Terminal 1 (repository root):
 
 ```bash
 source scripts/env.sh
-scripts/cablebot.sh capture
+scripts/cablebot.sh capture launch_webcam:=false
 # Optional local central configuration:
-# scripts/cablebot.sh capture bringup_config:="$PWD/config/local/bringup.yaml"
+# scripts/cablebot.sh capture launch_webcam:=false bringup_config:="$PWD/config/local/bringup.yaml"
 ```
 
 This uses the existing camera/perception/mission stack and configured UR5e/RViz.
@@ -692,8 +703,6 @@ Terminal 2: confirm actual data before collecting a longer run:
 
 ```bash
 source scripts/env.sh
-ros2 topic hz /webcam/image_raw
-# Ctrl-C, then:
 ros2 topic hz /camera/camera/color/image_raw
 # Ctrl-C, then:
 ros2 topic hz /camera/camera/aligned_depth_to_color/image_raw
@@ -701,14 +710,13 @@ ros2 topic hz /camera/camera/aligned_depth_to_color/image_raw
 ros2 topic echo /cable_pose --once
 ```
 
-Use a blue/yellow label on the connector and a red fixture marker as described
-above. `/webcam/detections` contains image pixel coordinates. `/cable_pose`
-contains marker XYZ in the D435 colour optical frame (metres), classification and
+In marker mode, use a blue/yellow label on the connector. `/cable_pose`
+contains XYZ in the D435 colour optical frame (metres), classification and
 `orientation_resolved=false`; it is not a calibrated base-frame grasp pose.
-No marker/valid depth means no detection message. `/workspace_waypoints` is absent
-without table calibration. You can still record all raw camera data and pixels.
-RViz's two Image displays show the camera feeds; for annotated outputs change an
-Image display to `/webcam/debug_image` or `/depth/debug_image`.
+No marker/valid depth means no detection message. Black-shape mode reports an
+unknown connector type, which the mission rejects. Raw D435 recording does not
+require a connector detection or workspace waypoint. In RViz, use the D435
+colour image or `/depth/debug_image`.
 
 Terminal 3 (or reuse terminal 2):
 
@@ -719,14 +727,15 @@ scripts/cablebot.sh record
 ```
 
 Before creating a bag, the recorder waits up to 15 seconds for nonempty images
-on `/webcam/image_raw`, `/camera/camera/color/image_raw` and
+on `/camera/camera/color/image_raw` and
 `/camera/camera/aligned_depth_to_color/image_raw`. It cancels if any stream is
 missing; keep camera bringup running in a separate terminal with the same
 `ROS_DOMAIN_ID`. Recording does not start acquisition. Camera subscriptions use
 best-effort, volatile QoS to accept sensor-data publishers.
 
-The recorder selects camera RGB/depth/camera-info, both debug images, webcam
-pixels, workspace waypoints, cable pose, mission status, gripper state/electrical telemetry (if a gripper is running), TF and ROS logs. Missing
+The recorder selects D435 RGB/depth/camera-info, depth debug images, optional
+workspace waypoints, cable pose, mission status, gripper
+state/electrical telemetry (if a gripper is running), TF and ROS logs. Missing
 topics remain missing: recorder startup alone is not confirmation of camera
 capture. It discovers publishers appearing later and requests transient-local
 `/tf_static` history. Keep the recording short initially (10–20 seconds), then
@@ -739,7 +748,7 @@ ignored `recordings/session_TIMESTAMP/` as SQLite `.db3` plus `metadata.yaml`.
 ros2 bag info recordings/session_TIMESTAMP
 ```
 
-Check nonzero message counts for the webcam, D435 colour, aligned depth, colour
+Check nonzero message counts for D435 colour, aligned depth, colour
 camera info and task status. Check `/cable_pose` when a valid labelled connector
 was present. An absent calibration-dependent topic is expected until calibrated.
 Record trial notes separately: marker colour/type, known ruler distance, camera
@@ -768,101 +777,54 @@ show MoveIt panel errors because no live planning server is running. Recorded
 mission status is playback data, not a newly executing mission. This workflow
 records observations, not physical pickup validation.
 
-### Open-loop servo bench option
+### FSR and servo bench tests
 
-The [Teensy configuration guide](../firmware/teensy_gripper/README.md) documents
-`use_ina219:=false` on the ROS gripper node for timed OPEN/CLOSE/HOME without a
-sensor. It selects the mode over serial; the INA219 may be present or absent.
-Flash the updated protocol once; subsequent mode changes require a node restart.
-The default `use_ina219:=true` requires a functioning sensor for motion. Configure calibrated servo pulse and
-angle endpoints, safe `MIN_GRIPPER_ANGLE_DEG` / `MAX_GRIPPER_ANGLE_DEG`, and
-`HOME_ANGLE_DEG=90` (assumed half-open) before enabling actuation.
-With firmware `HOME_ON_STARTUP=true`, the gripper commands 90° once after USB mode selection, explicit REARM and
-configuration/sensor checks pass. Firmware actuation enable controls
-this startup motion independently of ROS's service gate. Set it false for explicit
-HOME only. Wait for the startup command window before issuing service commands.
-OPEN/CLOSE targets are ROS `open_angle_deg` / `close_angle_deg` parameters, sent
-as `angle_deg` with each serial request; the firmware enforces its own travel
-bounds. Set these under `gripper_controller.ros__parameters` in central YAML, or
-pass `-p open_angle_deg:=145.0 -p close_angle_deg:=35.0` to `gripper-serial`
-(example angles only). Firmware and ROS host must both be updated because old
-angle-free OPEN/CLOSE requests are rejected. Existing `gripper-serial` and
-`gripper-open` / `gripper-close` / `gripper-home` commands remain the same.
-Electrical telemetry remains invalid with an OPEN LOOP detail, and no electrical
-limits or object-contact evidence are available in this mode. The mission still
-requires measured grip feedback and cannot use this firmware for real pickup.
+Flash the updated FSR sketch and rebuild the workspace before running ROS.
+The new protocol/interface fields are `use_fsr`, `fsr_enabled`, `force_raw_adc`,
+`force_voltage_v` and `force_contact_detected`; remove `use_ina219` and
+`require_current_contact` from machine-local YAML. ROS strict CLOSE now uses
+`require_force_contact`. Old current calibration trials are retired.
 
-### Measuring gripper current before selecting limits
-
-Use the [firmware current calibration guide](../firmware/CURRENT_CALIBRATION.md)
-and `/usr/bin/python3 firmware/calibrate_gripper.py --help`. The tool owns the
-USB serial port directly; stop ROS/serial-monitor owners first. Disable firmware
-startup homing for calibration and verify INA219 scaling. It records labelled
-trials as CSV/JSON, rejects invalid/stale telemetry and sends STOP after explicit
-motion trials. It never clears faults automatically or weakens firmware limits.
-Idle recording needs no actuation; motion needs existing calibrated pulses and
-provisional component-based electrical limits. Repeated trials plus explicit
-margin/ceiling can produce an overcurrent candidate for review, not proof of grip.
-
-### Current-based CLOSE contact observation
-
-The [Teensy guide](../firmware/teensy_gripper/README.md#current-based-contact-detection-for-close)
-describes optional `CURRENT_CONTACT_ENABLED` detection, its calibrated
-`CONTACT_CURRENT_A` threshold, startup-ignore window and sustained-current dwell.
-It is disabled by default. Collect calibration baselines with it disabled first;
-then configure, compile and upload only after choosing a threshold from measured
-empty-close versus cable-contact traces. Electrical faults retain priority.
-
-ROS `require_current_contact:=true` makes the bench CLOSE service require the
-MCU's structured current-contact result instead of accepting timed completion.
-`GripperControl` responses and `GripperTelemetry` expose separate
-`contact_checked` / `current_contact_detected` flags; telemetry also identifies
-the observed CLOSE with `contact_command_id`. Rebuild the workspace and restart
-consumers for these interface additions. A detected contact ends the bounded
-command and detaches PWM, so the observation is historical, not live retention.
-No-contact timeout fails; new motion/STOP/REARM/fault clears the observation.
-The mission's measured-width/verified-grip action remains separate: current alone
-can also indicate jams/end stops and does not establish a safe lift or carry.
-
-### ROS selection of INA219 versus open-loop mode
-
-Set `gripper_controller.ros__parameters.use_ina219` in central YAML, or launch:
+Stop ROS/Serial Monitor before using the direct USB test tool. It uses system
+Python, requires no ROS graph and supports optional `--csv <new-file>`:
 
 ```bash
-scripts/cablebot.sh gripper-serial -p use_ina219:=true -p command_enabled:=true
-# Or, with INA219 optionally unplugged:
-scripts/cablebot.sh gripper-serial -p use_ina219:=false \
-  -p require_current_contact:=false -p command_enabled:=true
+# Sensor only: passive readings, press the sensor manually.
+/usr/bin/python3 firmware/test_gripper.py sensor --seconds 15
+# Servo only: explicit open-loop, no FSR dependency.
+/usr/bin/python3 firmware/test_gripper.py servo --rearm --command OPEN --angle-deg 100
+# Both: one movement with live FSR readings.
+/usr/bin/python3 firmware/test_gripper.py both --rearm --command CLOSE --angle-deg 80
 ```
 
-Stop the previous serial owner first. The host negotiates `SET_SENSOR_MODE` and
-requires matching acknowledgement. Selection leaves the servo disarmed; inspect
-telemetry and explicitly REARM before movement. Startup HOME, if configured,
-waits for that rearm. Changing this read-only parameter requires restarting the
-node; it does not require reflashing after the updated sketch is installed.
-No sensor reads occur before selection or in open-loop mode. Sensor failures in
-INA219 mode fault instead of falling back. Mode changes do not clear faults, and
-active commands reject them. The calibration tool always selects INA219 mode.
+Angles are examples; choose measured safe angles for the actual mechanism.
+Automatic startup HOME is disabled. The tool checks telemetry freshness and
+requests STOP on exit/failure; STOP detaches PWM but does not cut external power.
+Each invocation begins disarmed; servo movement requires explicit `--rearm`.
+`--seconds` controls observation after completion, not movement duration.
 
-### Local SunFounder servo bench mapping (2026-11-03)
+FSR readings are 12-bit ADC counts, not kilograms or newtons. First collect
+unloaded, pad preload, free-close and gentle cable-contact traces. Configure
+`CONTACT_THRESHOLD_ADC` from these measurements and `FORCE_CONTACT_ENABLED=true`
+in firmware, then reflash before trying `both ... --require-contact` or ROS
+`require_force_contact:=true`. Default detector is disabled and threshold unset.
+CLOSE requires sustained contact and fails on timeout when detection is enabled.
+PWM detaches after contact; retained grip is not established by the observation.
 
-The current firmware configuration enables actuation with a nominal SF3218MG
-20 kg mapping of 500–2500 microseconds over 0–270 degrees. These are not measured
-mechanism calibration. Existing gripper command limits remain 0–180 degrees;
-startup HOME remains enabled at 90 degrees (approximately 1167 microseconds,
-not the servo midpoint). Confirm the exact servo model and mechanical clearance
-before uploading. With no INA219, use Serial Monitor (115200 baud, newline)
-and send each line separately, waiting for its successful reply:
+For ROS, rebuild all packages, source the workspace, then:
 
-```json
-{"cmd":"SET_SENSOR_MODE","use_ina219":false,"id":1}
-{"cmd":"REARM","id":2}
+```bash
+scripts/cablebot.sh gripper-serial -p use_fsr:=true -p command_enabled:=true
+# Another sourced terminal: inspect readings, then explicitly rearm.
+ros2 topic echo /gripper/telemetry
+scripts/cablebot.sh gripper-rearm
+scripts/cablebot.sh gripper-open
 ```
 
-REARM triggers the one-second startup HOME window. Open-loop mode has no
-electrical cutoff. No ROS process should own the serial port during this test.
-
-For temporary quiet Serial Monitor calibration, `TELEMETRY_ENABLED=false` in
-`gripper_config.h` suppresses periodic JSON output but retains command replies
-and internal sensor/stop checks. Restore it to `true` and upload before using
-the ROS host or calibration recorder, which require telemetry.
+For servo-only ROS testing use `use_fsr:=false` and
+`require_force_contact:=false`. `use_fsr` is restart-only and defaults true.
+OPEN/CLOSE use configured `open_angle_deg` / `close_angle_deg`; HOME remains 90°.
+The measured-width mission action is still unsupported by the reference sketch.
+See the [full bench guide](../firmware/teensy_gripper/README.md) for threshold,
+timing, wiring limitations and the serial contract. The sketch compiled for Teensy 4.1; flashing, calibrated contact and physical
+holding remain unverified.

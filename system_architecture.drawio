@@ -2,206 +2,206 @@
     <diagram id="cablebot-current" name="Current ROS 2 system">
         <mxGraphModel dx="2595" dy="2655" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2600" pageHeight="1990" math="0" shadow="0">
             <root>
-                <mxCell id="0"/>
-                <mxCell id="1" parent="0"/>
+                <mxCell id="0" />
+                <mxCell id="1" parent="0" />
                 <mxCell id="title" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=32;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="CABLEBOT  |  ROS 2 HUMBLE  |  SEVEN-PACKAGE SYSTEM" vertex="1">
-                    <mxGeometry height="70" width="2520" x="40" y="15" as="geometry"/>
+                    <mxGeometry height="70" width="2520" x="40" y="15" as="geometry" />
                 </mxCell>
-                <mxCell id="subtitle" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;strokeWidth=2;fontFamily=DejaVu Sans;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;fontSize=20;" value="Ubuntu 22.04 • ROS 2 Humble • Reviewed 2026-11-03&#xa;Solid arrows: implemented interfaces • Orange: planned • Hardware validation remains outstanding" vertex="1">
-                    <mxGeometry height="68" width="2520" x="40" y="78" as="geometry"/>
+                <mxCell id="subtitle" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;strokeWidth=2;fontFamily=DejaVu Sans;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;fontSize=20;" value="Ubuntu 22.04 • ROS 2 Humble • Reviewed 2026-11-03&#10;Solid arrows: implemented interfaces • Orange: planned / legacy disabled • Hardware validation remains outstanding" vertex="1">
+                    <mxGeometry height="68" width="2520" x="40" y="78" as="geometry" />
                 </mxCell>
                 <mxCell id="bringup" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#eee4f3;strokeColor=#a580b5;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=24;fontColor=#263648;align=center;verticalAlign=top;spacing=12;spacingTop=14;fontStyle=1;" value="PACKAGE  cablebot_bringup" vertex="1">
-                    <mxGeometry height="210" width="2520" x="40" y="150" as="geometry"/>
+                    <mxGeometry height="210" width="2520" x="40" y="150" as="geometry" />
                 </mxCell>
-                <mxCell id="launches" parent="bringup" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#f2f4f7;strokeColor=#a0aab7;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="Launch/config: pickup, capture, camera/perception/mission/motion/gripper&#xa;bringup.yaml • shared description • RViz • recording CLI" vertex="1">
-                    <mxGeometry height="90" width="1050" x="20" y="85" as="geometry"/>
+                <mxCell id="launches" parent="bringup" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#f2f4f7;strokeColor=#a0aab7;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="Launch/config: pickup, capture, camera/perception/mission/motion/gripper&#10;bringup.yaml • shared description • RViz • recording CLI" vertex="1">
+                    <mxGeometry height="90" width="1050" x="20" y="85" as="geometry" />
                 </mxCell>
-                <mxCell id="scene_loader" parent="bringup" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#dff0da;strokeColor=#89b976;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=14;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;shape=ellipse;perimeter=ellipsePerimeter;aspect=fixed;" value="NODE&#xa;simulation_&#xa;scene" vertex="1">
-                    <mxGeometry height="120" width="120" x="1100" y="75" as="geometry"/>
+                <mxCell id="scene_loader" parent="bringup" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#dff0da;strokeColor=#89b976;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=14;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;shape=ellipse;perimeter=ellipsePerimeter;aspect=fixed;" value="NODE&#10;simulation_&#10;scene" vertex="1">
+                    <mxGeometry height="120" width="120" x="1100" y="75" as="geometry" />
                 </mxCell>
-                <mxCell id="scene_loader_detail" parent="bringup" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=18;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="MoveIt scene loader&#xa;Fake mode only" vertex="1">
-                    <mxGeometry height="90" width="235" x="1235" y="85" as="geometry"/>
+                <mxCell id="scene_loader_detail" parent="bringup" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=18;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="MoveIt scene loader&#10;Fake mode only" vertex="1">
+                    <mxGeometry height="90" width="235" x="1235" y="85" as="geometry" />
                 </mxCell>
-                <mxCell id="mock" parent="bringup" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#dff0da;strokeColor=#89b976;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=14;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;shape=ellipse;perimeter=ellipsePerimeter;aspect=fixed;" value="NODE&#xa;mock_backend" vertex="1">
-                    <mxGeometry height="120" width="120" x="1510" y="75" as="geometry"/>
+                <mxCell id="mock" parent="bringup" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#dff0da;strokeColor=#89b976;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=14;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;shape=ellipse;perimeter=ellipsePerimeter;aspect=fixed;" value="NODE&#10;mock_backend" vertex="1">
+                    <mxGeometry height="120" width="120" x="1510" y="75" as="geometry" />
                 </mxCell>
-                <mxCell id="mock_detail" parent="bringup" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=18;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="MOCK LAUNCH ONLY&#xa;Synthetic observations + motion services&#xa;Replaces live endpoints; no physical validation" vertex="1">
-                    <mxGeometry height="90" width="855" x="1645" y="85" as="geometry"/>
+                <mxCell id="mock_detail" parent="bringup" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=18;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="MOCK LAUNCH ONLY&#10;Synthetic observations + motion services&#10;Replaces live endpoints; no physical validation" vertex="1">
+                    <mxGeometry height="90" width="855" x="1645" y="85" as="geometry" />
                 </mxCell>
                 <mxCell id="drivers" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#deedff;strokeColor=#80a9d4;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=24;fontColor=#263648;align=center;verticalAlign=top;spacing=12;spacingTop=14;fontStyle=1;" value="UPSTREAM CAMERA DRIVERS" vertex="1">
-                    <mxGeometry height="620" width="460" x="40" y="370" as="geometry"/>
+                    <mxGeometry height="620" width="460" x="40" y="370" as="geometry" />
                 </mxCell>
-                <mxCell id="webcam" parent="drivers" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#deedff;strokeColor=#80a9d4;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="Webcam hardware&#xa;↓&#xa;v4l2_camera / v4l2_camera_node&#xa;/webcam/image_raw  [Image]" vertex="1">
-                    <mxGeometry height="190" width="410" x="25" y="85" as="geometry"/>
+                <mxCell id="webcam" parent="drivers" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#fff0e2;strokeColor=#d48e40;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="LEGACY • DISABLED BY DEFAULT&#10;Webcam / v4l2_camera&#10;/webcam/image_raw [Image]" vertex="1">
+                    <mxGeometry height="190" width="410" x="25" y="85" as="geometry" />
                 </mxCell>
-                <mxCell id="d435" parent="drivers" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#deedff;strokeColor=#80a9d4;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=18;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="Intel RealSense D435&#xa;↓&#xa;realsense2_camera&#xa;/camera/camera/color/image_raw&#xa;…/aligned_depth_to_color/image_raw&#xa;…/color/camera_info&#xa;[Image + Image + CameraInfo]" vertex="1">
-                    <mxGeometry height="190" width="410" x="25" y="310" as="geometry"/>
+                <mxCell id="d435" parent="drivers" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#deedff;strokeColor=#80a9d4;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=18;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="Intel RealSense D435&#10;↓&#10;realsense2_camera&#10;/camera/camera/color/image_raw&#10;…/aligned_depth_to_color/image_raw&#10;…/color/camera_info&#10;[Image + Image + CameraInfo]" vertex="1">
+                    <mxGeometry height="190" width="410" x="25" y="310" as="geometry" />
                 </mxCell>
                 <mxCell id="perception" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#eee4f3;strokeColor=#a580b5;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=24;fontColor=#263648;align=center;verticalAlign=top;spacing=12;spacingTop=14;fontStyle=1;" value="PACKAGE  cablebot_perception" vertex="1">
-                    <mxGeometry height="620" width="660" x="590" y="370" as="geometry"/>
+                    <mxGeometry height="620" width="660" x="590" y="370" as="geometry" />
                 </mxCell>
-                <mxCell id="workspace" parent="perception" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#dff0da;strokeColor=#89b976;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;shape=ellipse;perimeter=ellipsePerimeter;aspect=fixed;" value="NODE&#xa;port_locator" vertex="1">
-                    <mxGeometry height="190" width="190" x="30" y="85" as="geometry"/>
+                <mxCell id="workspace" parent="perception" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#fff0e2;strokeColor=#d48e40;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;shape=ellipse;perimeter=ellipsePerimeter;aspect=fixed;" value="NODE&#10;port_locator" vertex="1">
+                    <mxGeometry height="190" width="190" x="30" y="85" as="geometry" />
                 </mxCell>
-                <mxCell id="workspace_detail" parent="perception" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="Webcam: cable + fixture localisation&#xa;Table calibration → staging poses&#xa;/webcam/debug_image&#xa;/webcam/detections" vertex="1">
-                    <mxGeometry height="190" width="395" x="235" y="85" as="geometry"/>
+                <mxCell id="workspace_detail" parent="perception" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="LEGACY • disabled with webcam&#10;Table calibration → staging poses&#10;No D435 staging replacement yet" vertex="1">
+                    <mxGeometry height="190" width="395" x="235" y="85" as="geometry" />
                 </mxCell>
-                <mxCell id="rgbd" parent="perception" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#dff0da;strokeColor=#89b976;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;shape=ellipse;perimeter=ellipsePerimeter;aspect=fixed;" value="NODE&#xa;cable_pose&#xa;estimator" vertex="1">
-                    <mxGeometry height="190" width="190" x="30" y="310" as="geometry"/>
+                <mxCell id="rgbd" parent="perception" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#dff0da;strokeColor=#89b976;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;shape=ellipse;perimeter=ellipsePerimeter;aspect=fixed;" value="NODE&#10;cable_pose&#10;estimator" vertex="1">
+                    <mxGeometry height="190" width="190" x="30" y="310" as="geometry" />
                 </mxCell>
-                <mxCell id="rgbd_detail" parent="perception" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="RGB + aligned depth + intrinsics&#xa;Labelled USB-A / RJ45 → XYZ&#xa;Black-shape mode → unknown type&#xa;/depth/debug_image&#xa;Grasp orientation unresolved" vertex="1">
-                    <mxGeometry height="190" width="395" x="235" y="310" as="geometry"/>
+                <mxCell id="rgbd_detail" parent="perception" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="RGB + aligned depth + intrinsics&#10;Labelled USB-A / RJ45 → XYZ&#10;Black-shape mode → unknown type&#10;/depth/debug_image&#10;Grasp orientation unresolved" vertex="1">
+                    <mxGeometry height="190" width="395" x="235" y="310" as="geometry" />
                 </mxCell>
-                <mxCell id="ports" parent="perception" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#fff0e2;strokeColor=#cc965a;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=18;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;dashed=1;" value="PLANNED • D435 ports → /port_pose [PortDetection]&#xa;Not implemented; enabling errors; no mission consumer." vertex="1">
-                    <mxGeometry height="85" width="600" x="30" y="515" as="geometry"/>
+                <mxCell id="ports" parent="perception" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#fff0e2;strokeColor=#cc965a;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=18;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;dashed=1;" value="PLANNED • D435 ports → /port_pose [PortDetection]&#10;Not implemented; enabling errors; no mission consumer." vertex="1">
+                    <mxGeometry height="85" width="600" x="30" y="515" as="geometry" />
                 </mxCell>
-                <mxCell id="waypoints" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#fff3b9;strokeColor=#cbb252;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="TOPIC /workspace_waypoints&#xa;WorkspaceWaypoints&#xa;Cable + fixture staging poses" vertex="1">
-                    <mxGeometry height="140" width="380" x="1310" y="480" as="geometry"/>
+                <mxCell id="waypoints" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#fff3b9;strokeColor=#cbb252;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="TOPIC /workspace_waypoints&#10;WorkspaceWaypoints&#10;No default physical publisher" vertex="1">
+                    <mxGeometry height="140" width="380" x="1310" y="480" as="geometry" />
                 </mxCell>
-                <mxCell id="cablepose" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#fff3b9;strokeColor=#cbb252;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="TOPIC /cable_pose&#xa;ConnectorDetection&#xa;Stamped grasp observation" vertex="1">
-                    <mxGeometry height="140" width="380" x="1310" y="705" as="geometry"/>
+                <mxCell id="cablepose" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#fff3b9;strokeColor=#cbb252;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="TOPIC /cable_pose&#10;ConnectorDetection&#10;Stamped grasp observation" vertex="1">
+                    <mxGeometry height="140" width="380" x="1310" y="705" as="geometry" />
                 </mxCell>
                 <mxCell id="mission" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#eee4f3;strokeColor=#a580b5;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=24;fontColor=#263648;align=center;verticalAlign=top;spacing=12;spacingTop=14;fontStyle=1;" value="PACKAGE  cablebot_mission" vertex="1">
-                    <mxGeometry height="620" width="810" x="1750" y="370" as="geometry"/>
+                    <mxGeometry height="620" width="810" x="1750" y="370" as="geometry" />
                 </mxCell>
-                <mxCell id="missionnode" parent="mission" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#dff0da;strokeColor=#89b976;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;shape=ellipse;perimeter=ellipsePerimeter;aspect=fixed;" value="NODE&#xa;mission&#xa;controller" vertex="1">
-                    <mxGeometry height="190" width="190" x="40" y="85" as="geometry"/>
+                <mxCell id="missionnode" parent="mission" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#dff0da;strokeColor=#89b976;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;shape=ellipse;perimeter=ellipsePerimeter;aspect=fixed;" value="NODE&#10;mission&#10;controller" vertex="1">
+                    <mxGeometry height="190" width="190" x="40" y="85" as="geometry" />
                 </mxCell>
-                <mxCell id="missionnode_detail" parent="mission" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="Fresh observations + calibrated D435 TF&#xa;Eight-stage pickup → fixture staging&#xa;Failure stops sequence; reset required" vertex="1">
-                    <mxGeometry height="190" width="525" x="245" y="85" as="geometry"/>
+                <mxCell id="missionnode_detail" parent="mission" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="Requires fresh workspace waypoints + D435 TF&#10;D435-only staging publisher unimplemented&#10;Eight stages → fixture staging; reset on failure" vertex="1">
+                    <mxGeometry height="190" width="525" x="245" y="85" as="geometry" />
                 </mxCell>
-                <mxCell id="operator" parent="mission" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#fff3b9;strokeColor=#cbb252;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="OPERATOR • scripts/cablebot.sh&#xa;/execute_task [ExecuteTask action]&#xa;/mission/{next,reset,stop} [Trigger]&#xa;/task_status [std_msgs/String]&#xa;Action accepts empty cable_ids / port_ids only" vertex="1">
-                    <mxGeometry height="195" width="730" x="40" y="285" as="geometry"/>
+                <mxCell id="operator" parent="mission" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#fff3b9;strokeColor=#cbb252;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="OPERATOR • scripts/cablebot.sh&#10;/execute_task [ExecuteTask action]&#10;/mission/{next,reset,stop} [Trigger]&#10;/task_status [std_msgs/String]&#10;Action accepts empty cable_ids / port_ids only" vertex="1">
+                    <mxGeometry height="195" width="730" x="40" y="285" as="geometry" />
                 </mxCell>
-                <mxCell id="tf" parent="mission" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#f2f4f7;strokeColor=#a0aab7;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="TF INPUT  /tf + /tf_static&#xa;Measured D435 → base_link TF at RGB timestamp" vertex="1">
-                    <mxGeometry height="90" width="730" x="40" y="505" as="geometry"/>
+                <mxCell id="tf" parent="mission" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#f2f4f7;strokeColor=#a0aab7;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="TF INPUT  /tf + /tf_static&#10;Measured D435 → base_link TF at RGB timestamp" vertex="1">
+                    <mxGeometry height="90" width="730" x="40" y="505" as="geometry" />
                 </mxCell>
-                <mxCell id="description" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#eee4f3;strokeColor=#a580b5;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=top;spacing=12;spacingTop=14;fontStyle=1;" value="PACKAGE  cablebot_description&#xa;UR5e/table Xacro + optional tool stub" vertex="1">
-                    <mxGeometry height="105" width="460" x="40" y="1010" as="geometry"/>
+                <mxCell id="description" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#eee4f3;strokeColor=#a580b5;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=top;spacing=12;spacingTop=14;fontStyle=1;" value="PACKAGE  cablebot_description&#10;UR5e/table Xacro + optional tool stub" vertex="1">
+                    <mxGeometry height="105" width="460" x="40" y="1010" as="geometry" />
                 </mxCell>
                 <mxCell id="contracts" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#eee4f3;strokeColor=#a580b5;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=24;fontColor=#263648;align=center;verticalAlign=top;spacing=12;spacingTop=14;fontStyle=1;" value="PACKAGE  cablebot_interfaces" vertex="1">
-                    <mxGeometry height="710" width="460" x="40" y="1130" as="geometry"/>
+                    <mxGeometry height="710" width="460" x="40" y="1130" as="geometry" />
                 </mxCell>
-                <mxCell id="types" parent="contracts" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#f2f4f7;strokeColor=#a0aab7;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=left;verticalAlign=top;spacing=12;" value="CUSTOM TYPES&#xa;Messages:&#xa;WorkspaceWaypoints&#xa;ConnectorDetection&#xa;PortDetection (future observations)&#xa;GripperState / GripperTelemetry&#xa;&#xa;Services: MoveToPose&#xa;GripperControl&#xa;Action: ExecuteTask&#xa;&#xa;Reserved, no active servers:&#xa;ManipulateCable action&#xa;VerifyConnection service&#xa;&#xa;Other interfaces use standard&#xa;ROS / control_msgs types." vertex="1">
-                    <mxGeometry height="610" width="410" x="25" y="70" as="geometry"/>
+                <mxCell id="types" parent="contracts" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#f2f4f7;strokeColor=#a0aab7;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=left;verticalAlign=top;spacing=12;" value="CUSTOM TYPES&#10;Messages:&#10;WorkspaceWaypoints&#10;ConnectorDetection&#10;PortDetection (future observations)&#10;GripperState / GripperTelemetry&#10;&#10;Services: MoveToPose&#10;GripperControl&#10;Action: ExecuteTask&#10;&#10;Reserved, no active servers:&#10;ManipulateCable action&#10;VerifyConnection service&#10;&#10;Other interfaces use standard&#10;ROS / control_msgs types." vertex="1">
+                    <mxGeometry height="610" width="410" x="25" y="70" as="geometry" />
                 </mxCell>
-                <mxCell id="motionsrv" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#fff3b9;strokeColor=#cbb252;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="SERVICES  mission → motion_controller&#xa;/motion/move [MoveToPose] • /motion/{stop,rearm} [Trigger]&#xa;/motion/held_connector [SetBool]" vertex="1">
-                    <mxGeometry height="90" width="760" x="1780" y="1020" as="geometry"/>
+                <mxCell id="motionsrv" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#fff3b9;strokeColor=#cbb252;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="SERVICES  mission → motion_controller&#10;/motion/move [MoveToPose] • /motion/{stop,rearm} [Trigger]&#10;/motion/held_connector [SetBool]" vertex="1">
+                    <mxGeometry height="90" width="760" x="1780" y="1020" as="geometry" />
                 </mxCell>
                 <mxCell id="motion" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#eee4f3;strokeColor=#a580b5;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=24;fontColor=#263648;align=center;verticalAlign=top;spacing=12;spacingTop=14;fontStyle=1;" value="PACKAGE  cablebot_motion" vertex="1">
-                    <mxGeometry height="300" width="810" x="1750" y="1150" as="geometry"/>
+                    <mxGeometry height="300" width="810" x="1750" y="1150" as="geometry" />
                 </mxCell>
-                <mxCell id="motionnode" parent="motion" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#dff0da;strokeColor=#89b976;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;shape=ellipse;perimeter=ellipsePerimeter;aspect=fixed;" value="NODE&#xa;motion&#xa;controller" vertex="1">
-                    <mxGeometry height="190" width="190" x="40" y="70" as="geometry"/>
+                <mxCell id="motionnode" parent="motion" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#dff0da;strokeColor=#89b976;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;shape=ellipse;perimeter=ellipsePerimeter;aspect=fixed;" value="NODE&#10;motion&#10;controller" vertex="1">
+                    <mxGeometry height="190" width="190" x="40" y="70" as="geometry" />
                 </mxCell>
-                <mxCell id="motionnode_detail" parent="motion" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="MoveIt planning + Cartesian paths&#xa;Held-connector collision proxy&#xa;Execution / scene / payload / stop gates&#xa;Plan-only default&#xa;Measured scene + calibration required" vertex="1">
-                    <mxGeometry height="195" width="525" x="245" y="70" as="geometry"/>
+                <mxCell id="motionnode_detail" parent="motion" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="MoveIt planning + Cartesian paths&#10;Held-connector collision proxy&#10;Execution / scene / payload / stop gates&#10;Plan-only default&#10;Measured scene + calibration required" vertex="1">
+                    <mxGeometry height="195" width="525" x="245" y="70" as="geometry" />
                 </mxCell>
-                <mxCell id="gripperaction" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#fff3b9;strokeColor=#cbb252;strokeWidth=2;fontFamily=DejaVu Sans;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;fontSize=17;" value="ACTION /gripper_command&#xa;control_msgs/action/GripperCommand&#xa;Measured width / grip required&#xa;Teensy rejects MOVE:&#xa;mission grip unsupported" vertex="1">
-                    <mxGeometry height="150" width="380" x="1310" y="1205" as="geometry"/>
+                <mxCell id="gripperaction" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#fff3b9;strokeColor=#cbb252;strokeWidth=2;fontFamily=DejaVu Sans;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;fontSize=17;" value="ACTION /gripper_command&#10;control_msgs/action/GripperCommand&#10;Measured width / grip required&#10;Teensy rejects MOVE:&#10;mission grip unsupported" vertex="1">
+                    <mxGeometry height="150" width="380" x="1310" y="1205" as="geometry" />
                 </mxCell>
                 <mxCell id="gripper" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#eee4f3;strokeColor=#a580b5;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=24;fontColor=#263648;align=center;verticalAlign=top;spacing=12;spacingTop=14;fontStyle=1;" value="PACKAGE  cablebot_gripper" vertex="1">
-                    <mxGeometry height="330" width="660" x="590" y="1120" as="geometry"/>
+                    <mxGeometry height="330" width="660" x="590" y="1120" as="geometry" />
                 </mxCell>
-                <mxCell id="grippernode" parent="gripper" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#dff0da;strokeColor=#89b976;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;shape=ellipse;perimeter=ellipsePerimeter;aspect=fixed;" value="NODE&#xa;gripper&#xa;controller" vertex="1">
-                    <mxGeometry height="190" width="190" x="30" y="77" as="geometry"/>
+                <mxCell id="grippernode" parent="gripper" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#dff0da;strokeColor=#89b976;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;shape=ellipse;perimeter=ellipsePerimeter;aspect=fixed;" value="NODE&#10;gripper&#10;controller" vertex="1">
+                    <mxGeometry height="190" width="190" x="30" y="77" as="geometry" />
                 </mxCell>
-                <mxCell id="grippernode_detail" parent="gripper" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=DejaVu Sans;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;fontSize=18;" value="disabled / mock / serial modes&#xa;/gripper/control: OPEN / CLOSE / HOME&#xa;/gripper/{stop,rearm}: Trigger&#xa;ROS open_angle_deg / close_angle_deg&#xa;use_ina219: sensor or open-loop&#xa;Optional CLOSE current-contact check&#xa;/gripper_state + /gripper/telemetry" vertex="1">
-                    <mxGeometry height="214.50000000000003" width="395" x="235" y="77" as="geometry"/>
+                <mxCell id="grippernode_detail" parent="gripper" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=DejaVu Sans;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;fontSize=18;" value="disabled / mock / serial modes&#10;/gripper/control: OPEN / CLOSE / HOME&#10;/gripper/{stop,rearm}: Trigger&#10;ROS open_angle_deg / close_angle_deg&#10;use_ina219: sensor or open-loop&#10;Optional CLOSE current-contact check&#10;/gripper_state + /gripper/telemetry" vertex="1">
+                    <mxGeometry height="214.50000000000003" width="395" x="235" y="77" as="geometry" />
                 </mxCell>
-                <mxCell id="teensy" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#deedff;strokeColor=#80a9d4;strokeWidth=2;fontFamily=DejaVu Sans;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;fontSize=18;" value="TEENSY • USB serial / newline JSON • pin-6 servo&#xa;SET_SENSOR_MODE → REARM → motion commands&#xa;OPEN/CLOSE: angle_deg • Startup HOME: 90°&#xa;INA219 optional • Current contact ≠ verified grip&#xa;Timed PWM detaches; STOP leaves power connected&#xa;BENCH: telemetry OFF — restore before ROS use" vertex="1">
-                    <mxGeometry height="175" width="660" x="590" y="1550" as="geometry"/>
+                <mxCell id="teensy" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#deedff;strokeColor=#80a9d4;strokeWidth=2;fontFamily=DejaVu Sans;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;fontSize=18;" value="TEENSY • USB serial / newline JSON • pin-6 servo&#10;SET_SENSOR_MODE → REARM → motion commands&#10;OPEN/CLOSE: angle_deg • Startup HOME: 90°&#10;INA219 optional • Current contact ≠ verified grip&#10;Timed PWM detaches; STOP leaves power connected&#10;BENCH: telemetry OFF — restore before ROS use" vertex="1">
+                    <mxGeometry height="175" width="660" x="590" y="1550" as="geometry" />
                 </mxCell>
-                <mxCell id="moveit" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#deedff;strokeColor=#80a9d4;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="UPSTREAM  MoveIt move_group → UR driver / ros2_control&#xa;Reference table + four safety boxes loaded for fake mode&#xa;FollowJointTrajectory: joint_trajectory_controller (fake)&#xa;or scaled_joint_trajectory_controller (real) → UR5e&#xa;/joint_states + robot_state_publisher TF → planning / display" vertex="1">
-                    <mxGeometry height="175" width="810" x="1750" y="1550" as="geometry"/>
+                <mxCell id="moveit" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#deedff;strokeColor=#80a9d4;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="UPSTREAM  MoveIt move_group → UR driver / ros2_control&#10;Reference table + four safety boxes loaded for fake mode&#10;FollowJointTrajectory: joint_trajectory_controller (fake)&#10;or scaled_joint_trajectory_controller (real) → UR5e&#10;/joint_states + robot_state_publisher TF → planning / display" vertex="1">
+                    <mxGeometry height="175" width="810" x="1750" y="1550" as="geometry" />
                 </mxCell>
-                <mxCell id="observation" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#f2f4f7;strokeColor=#a0aab7;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="OBSERVATION / DEBUG: RViz displays images and robot/planning scene; rosbag records camera feeds, intrinsics, debug images, detections, status and TF.&#xa;Recorder also selects /gripper_state and /gripper/telemetry when present. Camera preflight still requires frames." vertex="1">
-                    <mxGeometry height="90" width="1970" x="590" y="1750" as="geometry"/>
+                <mxCell id="observation" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#f2f4f7;strokeColor=#a0aab7;strokeWidth=2;fontFamily=DejaVu Sans;fontSize=20;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;" value="RECORDING • D435 colour + aligned depth + intrinsics; depth debug, connector observations, status, TF and ROS logs.&#10;Webcam topics excluded; workspace waypoints and gripper topics recorded when present. Preflight requires both D435 image streams." vertex="1">
+                    <mxGeometry height="90" width="1970" x="590" y="1750" as="geometry" />
                 </mxCell>
-                <mxCell id="scope" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#f2f4f7;strokeColor=#a0aab7;strokeWidth=2;fontFamily=DejaVu Sans;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;fontSize=20;" value="MISSION SCOPE • Hold connector at fixture staging; no insertion, release or seating verification.&#xa;Reference Teensy lacks mission grip feedback. Calibration, geometry, holding feedback and physical validation remain required." vertex="1">
-                    <mxGeometry height="85" width="2520" x="40" y="1880" as="geometry"/>
+                <mxCell id="scope" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#f2f4f7;strokeColor=#a0aab7;strokeWidth=2;fontFamily=DejaVu Sans;fontColor=#263648;align=center;verticalAlign=middle;spacing=12;fontSize=20;" value="MISSION SCOPE • Fixture staging only; no insertion, release or seating verification. D435 staging/fixture waypoints remain unimplemented.&#10;Legacy webcam disabled; reference Teensy lacks mission grip feedback. Calibration, geometry, holding and hardware validation remain required." vertex="1">
+                    <mxGeometry height="85" width="2520" x="40" y="1880" as="geometry" />
                 </mxCell>
                 <mxCell id="webcam_to_workspace" edge="1" parent="1" source="webcam" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;strokeColor=#52677d;strokeWidth=2;endArrow=block;endFill=1;exitX=1.0;exitY=0.5;entryX=0.0;entryY=0.5;" target="workspace">
-                    <mxGeometry relative="1" as="geometry"/>
+                    <mxGeometry relative="1" as="geometry" />
                 </mxCell>
                 <mxCell id="d435_to_rgbd" edge="1" parent="1" source="d435" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;strokeColor=#52677d;strokeWidth=2;endArrow=block;endFill=1;exitX=1.0;exitY=0.5;entryX=0.0;entryY=0.5;" target="rgbd">
-                    <mxGeometry relative="1" as="geometry"/>
+                    <mxGeometry relative="1" as="geometry" />
                 </mxCell>
                 <mxCell id="workspace_output" edge="1" parent="1" source="workspace" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;strokeColor=#52677d;strokeWidth=2;endArrow=block;endFill=1;exitX=0.5;exitY=1.0;entryX=0.0;entryY=0.5;" target="waypoints">
                     <mxGeometry relative="1" as="geometry">
                         <Array as="points">
-                            <mxPoint x="715" y="655"/>
-                            <mxPoint x="1270" y="655"/>
-                            <mxPoint x="1270" y="550"/>
+                            <mxPoint x="715" y="655" />
+                            <mxPoint x="1270" y="655" />
+                            <mxPoint x="1270" y="550" />
                         </Array>
                     </mxGeometry>
                 </mxCell>
                 <mxCell id="waypoints_input" edge="1" parent="1" source="waypoints" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;strokeColor=#52677d;strokeWidth=2;endArrow=block;endFill=1;exitX=1.0;exitY=0.5;entryX=0.0;entryY=0.5;" target="missionnode">
                     <mxGeometry relative="1" as="geometry">
                         <Array as="points">
-                            <mxPoint x="1740" y="550"/>
-                            <mxPoint x="1740" y="550"/>
+                            <mxPoint x="1740" y="550" />
+                            <mxPoint x="1740" y="550" />
                         </Array>
                     </mxGeometry>
                 </mxCell>
                 <mxCell id="rgbd_output" edge="1" parent="1" source="rgbd" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;strokeColor=#52677d;strokeWidth=2;endArrow=block;endFill=1;exitX=1.0;exitY=0.5;entryX=0.0;entryY=0.5;" target="cablepose">
                     <mxGeometry relative="1" as="geometry">
                         <Array as="points">
-                            <mxPoint x="830" y="775"/>
-                            <mxPoint x="830" y="860"/>
-                            <mxPoint x="1270" y="860"/>
-                            <mxPoint x="1270" y="775"/>
+                            <mxPoint x="830" y="775" />
+                            <mxPoint x="830" y="860" />
+                            <mxPoint x="1270" y="860" />
+                            <mxPoint x="1270" y="775" />
                         </Array>
                     </mxGeometry>
                 </mxCell>
                 <mxCell id="cablepose_input" edge="1" parent="1" source="cablepose" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;strokeColor=#52677d;strokeWidth=2;endArrow=block;endFill=1;exitX=1.0;exitY=0.5;entryX=0.0;entryY=0.5;" target="missionnode">
                     <mxGeometry relative="1" as="geometry">
                         <Array as="points">
-                            <mxPoint x="1720" y="775"/>
-                            <mxPoint x="1720" y="550"/>
+                            <mxPoint x="1720" y="775" />
+                            <mxPoint x="1720" y="550" />
                         </Array>
                     </mxGeometry>
                 </mxCell>
                 <mxCell id="mission_services" edge="1" parent="1" source="missionnode" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;strokeColor=#52677d;strokeWidth=2;endArrow=block;endFill=1;exitX=1.0;exitY=0.5;entryX=1.0;entryY=0.5;" target="motionsrv">
                     <mxGeometry relative="1" as="geometry">
                         <Array as="points">
-                            <mxPoint x="1990" y="550"/>
-                            <mxPoint x="1990" y="640"/>
-                            <mxPoint x="2575" y="640"/>
-                            <mxPoint x="2575" y="1065"/>
+                            <mxPoint x="1990" y="550" />
+                            <mxPoint x="1990" y="640" />
+                            <mxPoint x="2575" y="640" />
+                            <mxPoint x="2575" y="1065" />
                         </Array>
                     </mxGeometry>
                 </mxCell>
                 <mxCell id="motion_service_handler" edge="1" parent="1" source="motionsrv" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;strokeColor=#52677d;strokeWidth=2;endArrow=block;endFill=1;exitX=0.5;exitY=1.0;entryX=0.5;entryY=0.0;" target="motionnode">
                     <mxGeometry relative="1" as="geometry">
                         <Array as="points">
-                            <mxPoint x="2160" y="1130"/>
-                            <mxPoint x="1885" y="1130"/>
+                            <mxPoint x="2160" y="1130" />
+                            <mxPoint x="1885" y="1130" />
                         </Array>
                     </mxGeometry>
                 </mxCell>
                 <mxCell id="mission_grip" edge="1" parent="1" source="missionnode" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;strokeColor=#52677d;strokeWidth=2;endArrow=block;endFill=1;exitX=0.0;exitY=0.5;entryX=1.0;entryY=0.36666666666666664;" target="gripperaction">
                     <mxGeometry relative="1" as="geometry">
                         <Array as="points">
-                            <mxPoint x="1730" y="550"/>
-                            <mxPoint x="1730" y="1260"/>
+                            <mxPoint x="1730" y="550" />
+                            <mxPoint x="1730" y="1260" />
                         </Array>
                     </mxGeometry>
                 </mxCell>
                 <mxCell id="grip_handler" edge="1" parent="1" source="gripperaction" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;strokeColor=#52677d;strokeWidth=2;endArrow=block;endFill=1;exitX=0.0;exitY=0.36666666666666664;entryX=0.5;entryY=0.0;" target="grippernode">
                     <mxGeometry relative="1" as="geometry">
                         <Array as="points">
-                            <mxPoint x="1275" y="1260"/>
-                            <mxPoint x="1275" y="1200"/>
-                            <mxPoint x="715" y="1200"/>
+                            <mxPoint x="1275" y="1260" />
+                            <mxPoint x="1275" y="1200" />
+                            <mxPoint x="715" y="1200" />
                         </Array>
                     </mxGeometry>
                 </mxCell>
                 <mxCell id="serial" edge="1" parent="1" source="grippernode" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;strokeColor=#52677d;strokeWidth=2;endArrow=block;endFill=1;exitX=0.5;exitY=1.0;entryX=0.1893939393939394;entryY=0.0;" target="teensy">
-                    <mxGeometry relative="1" as="geometry"/>
+                    <mxGeometry relative="1" as="geometry" />
                 </mxCell>
                 <mxCell id="planning" edge="1" parent="1" source="motionnode" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;strokeColor=#52677d;strokeWidth=2;endArrow=block;endFill=1;exitX=0.5;exitY=1.0;entryX=0.16666666666666666;entryY=0.0;" target="moveit">
-                    <mxGeometry relative="1" as="geometry"/>
+                    <mxGeometry relative="1" as="geometry" />
                 </mxCell>
             </root>
         </mxGraphModel>

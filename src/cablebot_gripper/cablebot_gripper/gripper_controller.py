@@ -1,4 +1,4 @@
-"""Mock gripper or Teensy USB-serial JSON protocol. Position is jaw width in metres."""
+"""FSR bench commands and legacy measured-width action (metres), with explicit mocks."""
 import os
 import termios
 import threading
@@ -24,20 +24,20 @@ class GripperController(Node):
                                timeout=3.0, max_width=0.05, mock_object_width=0.015,
                                command_enabled=False, telemetry_timeout=1.0,
                                open_angle_deg=180.0, close_angle_deg=0.0,
-                               require_current_contact=False, use_ina219=True).items():
+                               require_force_contact=False, use_fsr=True).items():
             self.declare_parameter(key, value, ParameterDescriptor(
-                read_only=key == 'use_ina219',
-                description='Serial sensor selection; restart node to change' if key == 'use_ina219' else ''))
+                read_only=key == 'use_fsr',
+                description='Serial sensor selection; restart node to change' if key == 'use_fsr' else ''))
         self.mode = self.get_parameter('mode').value
         if self.mode not in ('disabled', 'mock', 'serial'):
             raise ValueError('mode must be disabled, mock or serial')
         if self.get_parameter('timeout').value <= 0 or self.get_parameter('telemetry_timeout').value <= 0:
             raise ValueError('timeout and telemetry_timeout must be positive')
-        self.use_ina219 = self.get_parameter('use_ina219').value
-        if type(self.use_ina219) is not bool:
-            raise ValueError('use_ina219 must be boolean')
-        if self.mode == 'serial' and not self.use_ina219 and self.get_parameter('require_current_contact').value:
-            raise ValueError('require_current_contact needs use_ina219=true')
+        self.use_fsr = self.get_parameter('use_fsr').value
+        if type(self.use_fsr) is not bool:
+            raise ValueError('use_fsr must be boolean')
+        if self.mode == 'serial' and not self.use_fsr and self.get_parameter('require_force_contact').value:
+            raise ValueError('require_force_contact needs use_fsr=true')
         self.sensor_mode_matches = False
         self.lock = threading.Lock()
         self.fd = None
@@ -55,7 +55,7 @@ class GripperController(Node):
             termios.tcflush(self.fd, termios.TCIOFLUSH)
             self.transport = SerialTransport(self.fd, self.on_telemetry)
             try:
-                self.transport.select_sensor_mode(self.use_ina219, self.get_parameter('timeout').value)
+                self.transport.select_sensor_mode(self.use_fsr, self.get_parameter('timeout').value)
             except Exception:
                 self.best_effort_stop()
                 self.transport.close(); os.close(self.fd)
@@ -88,24 +88,30 @@ class GripperController(Node):
         try:
             msg = GripperTelemetry()
             msg.header.stamp = self.get_clock().now().to_msg()
-            for key in ('valid', 'actuator_enabled', 'fault', 'shunt_verified',
-                        'sensor_mode_selected', 'ina219_enabled'):
+            for key in ('valid', 'actuator_enabled', 'fault',
+                        'sensor_mode_selected', 'fsr_enabled'):
                 if not isinstance(data.get(key), bool):
                     return
                 setattr(msg, key, data[key])
-            for key in ('bus_voltage_v', 'shunt_voltage_mv', 'current_a', 'power_w'):
+            for key in ('force_voltage_v',):
                 value = data.get(key)
                 if msg.valid and (isinstance(value, bool) or not isinstance(value, (float, int))
                                   or not math.isfinite(value)):
                     return
                 setattr(msg, key, float(value) if value is not None else float('nan'))
+            raw = data.get('force_raw_adc')
+            if type(raw) is not int or not 0 <= raw <= 4095:
+                return
+            if msg.valid and (not msg.fsr_enabled or raw >= 4095 or not 0 <= msg.force_voltage_v <= 3.3):
+                return
+            msg.force_raw_adc = raw
             pulse = data.get('commanded_pulse_us', 0)
             uptime = data.get('mcu_time_ms', 0)
             if type(pulse) is not int or not 0 <= pulse <= 65535:
                 return
             if type(uptime) is not int or not 0 <= uptime <= 4294967295:
                 return
-            for key in ('contact_checked', 'current_contact_detected'):
+            for key in ('contact_checked', 'force_contact_detected'):
                 value = data.get(key, False)
                 if type(value) is not bool:
                     return
@@ -114,16 +120,16 @@ class GripperController(Node):
             if type(contact_id) is not int or not 0 <= contact_id <= 4294967295:
                 return
             msg.contact_command_id = contact_id
-            if msg.current_contact_detected and (not msg.ina219_enabled or not msg.contact_checked or not msg.valid
-                                                 or not msg.shunt_verified or msg.fault):
+            if msg.force_contact_detected and (not msg.fsr_enabled or not msg.contact_checked or not msg.valid
+                                                 or msg.fault):
                 return
             msg.commanded_pulse_us, msg.mcu_time_ms = pulse, uptime
-            msg.detail = str(data.get('detail', 'INA219 electrical telemetry'))
-            if msg.sensor_mode_selected and msg.ina219_enabled != self.use_ina219:
+            msg.detail = str(data.get('detail', 'FSR raw ADC telemetry'))
+            if msg.sensor_mode_selected and msg.fsr_enabled != self.use_fsr:
                 msg.valid = False; msg.fault = True
-                msg.contact_checked = msg.current_contact_detected = False
-                msg.detail = 'MCU sensor mode differs from configured use_ina219'
-            self.sensor_mode_matches = msg.sensor_mode_selected and msg.ina219_enabled == self.use_ina219
+                msg.contact_checked = msg.force_contact_detected = False
+                msg.detail = 'MCU sensor mode differs from configured use_fsr'
+            self.sensor_mode_matches = msg.sensor_mode_selected and msg.fsr_enabled == self.use_fsr
             self.last_telemetry = time.monotonic()
             self.telemetry_pub.publish(msg)
         except (TypeError, ValueError, OverflowError):
@@ -132,9 +138,9 @@ class GripperController(Node):
     def telemetry_watchdog(self):
         if self.transport and time.monotonic() - self.last_telemetry > self.get_parameter('telemetry_timeout').value:
             self.sensor_mode_matches = False
-            msg = GripperTelemetry(valid=False, fault=True, detail='INA219 telemetry stale or unavailable')
+            msg = GripperTelemetry(valid=False, fault=True, detail='FSR telemetry stale or unavailable')
             msg.header.stamp = self.get_clock().now().to_msg()
-            for key in ('bus_voltage_v', 'shunt_voltage_mv', 'current_a', 'power_w'):
+            for key in ('force_voltage_v',):
                 setattr(msg, key, float('nan'))
             self.telemetry_pub.publish(msg)
 
@@ -167,7 +173,7 @@ class GripperController(Node):
                     response.reason = 'Servo angle must be a finite nonnegative number of degrees'
                     return response
                 payload['angle_deg'] = float(angle)
-            require_contact = command == 'CLOSE' and self.get_parameter('require_current_contact').value
+            require_contact = command == 'CLOSE' and self.get_parameter('require_force_contact').value
             if require_contact:
                 payload['require_contact'] = True
             reply = self.transport.request(payload, self.get_parameter('timeout').value)
@@ -175,16 +181,16 @@ class GripperController(Node):
             response.reason = str(reply.get('reason' if response.success else 'error',
                                             'Command not completed; ACK alone is insufficient'))
             checked = reply.get('contact_checked', False)
-            detected = reply.get('current_contact_detected', False)
-            if type(checked) is not bool or type(detected) is not bool or (detected and (not checked or command != 'CLOSE')):
+            detected = reply.get('force_contact_detected', False)
+            if type(checked) is not bool or type(detected) is not bool or (detected and (not checked or command != 'CLOSE' or not self.use_fsr)):
                 response.success = False
-                response.reason = 'Invalid MCU current-contact result'
+                response.reason = 'Invalid MCU force-contact result'
             else:
                 response.contact_checked = checked
-                response.current_contact_detected = detected
+                response.force_contact_detected = detected
             if require_contact and response.success and not (checked is True and detected is True):
                 response.success = False
-                response.reason = 'CLOSE completed without required current contact (or legacy firmware)'
+                response.reason = 'CLOSE completed without required force contact (or legacy firmware)'
             if not response.success:
                 self.best_effort_stop()
         except Exception as ex:

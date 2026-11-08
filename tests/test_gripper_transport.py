@@ -53,11 +53,11 @@ class TransportTest(unittest.TestCase):
                 def device():
                     command = json.loads(os.read(self.master, 4096))
                     self.assertEqual(command['cmd'], 'SET_SENSOR_MODE')
-                    self.assertIs(command['use_ina219'], enabled)
+                    self.assertIs(command['use_fsr'], enabled)
                     reply = dict(id=command['id'], ok=response_mode!='failure', completed=True)
                     if response_mode != 'legacy':
                         reply.update(sensor_mode_selected=True,
-                                     ina219_enabled=not enabled if response_mode=='opposite' else enabled)
+                                     fsr_enabled=not enabled if response_mode=='opposite' else enabled)
                     os.write(self.master, (json.dumps(reply)+'\n').encode())
                 worker = threading.Thread(target=device); worker.start()
                 if response_mode != 'matching':
@@ -65,7 +65,7 @@ class TransportTest(unittest.TestCase):
                         self.transport.select_sensor_mode(enabled, 1)
                 else:
                     reply = self.transport.select_sensor_mode(enabled, 1)
-                    self.assertIs(reply['ina219_enabled'], enabled)
+                    self.assertIs(reply['fsr_enabled'], enabled)
                 worker.join()
 
     def test_timeout_cancel_and_stop_id(self):

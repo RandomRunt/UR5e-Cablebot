@@ -4,7 +4,7 @@ string command
 ---
 bool success
 string reason
-# Electrical contact heuristic only, never verified cable retention.
+# FSR contact observation only, never verified cable retention.
 # Use only for a successful completed CLOSE; false for legacy/open-loop firmware.
 bool contact_checked
-bool current_contact_detected
+bool force_contact_detected

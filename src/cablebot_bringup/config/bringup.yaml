@@ -18,7 +18,7 @@ bringup:
     launch_rviz: true
     simulation_scene: auto # auto = reference table/safety boxes in FAKE mode only
     end_effector_stub: false # Uncalibrated orange tool placeholder, fake only
-    launch_webcam: true
+    launch_webcam: false
     launch_d435: true
     launch_perception: true
     launch_gripper: true
@@ -71,8 +71,8 @@ gripper_controller:
     timeout: 3.0
     command_enabled: false  # High-level OPEN/CLOSE/HOME bench service
     open_angle_deg: 180.0  # Sent over serial; set for measured mechanism travel
-    use_ina219: true  # Sent to Teensy at serial startup; restart node to change
-    require_current_contact: false  # CLOSE requires MCU heuristic evidence when enabled
+    use_fsr: true  # Sent to Teensy at serial startup; restart node to change
+    require_force_contact: false  # CLOSE requires MCU heuristic evidence when enabled
     close_angle_deg: 0.0   # Swap direction if required; MCU enforces its safe bounds
     # HOME is fixed at 90 degrees in firmware.
     telemetry_timeout: 1.0

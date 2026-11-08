@@ -35,6 +35,10 @@ class BringupConfigTest(unittest.TestCase):
         context = self.load(path)
         settings = context.launch_configurations
         self.assertEqual(settings['execute'], 'false')
+        self.assertEqual(settings['launch_webcam'], 'false')
+        nodes = module('perception').start(context)
+        self.assertFalse(nodes[0].condition.evaluate(context))
+        self.assertIsNone(nodes[1].condition)
         self.assertEqual(settings['gripper_mode'], 'disabled')
         self.assertEqual(settings['pickup_config'], str(path))
         # Exercise the actual ROS parameter-file parser, including the bringup block.

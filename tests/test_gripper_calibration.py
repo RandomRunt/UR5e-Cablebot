@@ -1,141 +1,92 @@
-"""Calibration CLI exercised with synthetic serial telemetry, never real hardware."""
-import importlib.util
+"""FSR bench tool PTY checks; synthetic telemetry, no servo or FSR hardware."""
 import json
 import os
 from pathlib import Path
 import select
 import subprocess
-import tempfile
 import threading
 import time
 import tty
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / 'firmware/calibrate_gripper.py'
-spec = importlib.util.spec_from_file_location('calibration', SCRIPT)
-calibration = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(calibration)
 
 
-class CalibrationTest(unittest.TestCase):
-    def capture(self, folder, command=False, fault=False, stale=False, rearm=False):
+class BenchTest(unittest.TestCase):
+    def exercise(self, mode, failure=None, strict=False):
         master, slave = os.openpty()
         tty.setraw(slave)
-        stopped = threading.Event()
-        packets = []
-
+        commands = []
+        done = threading.Event()
+        enabled = mode != 'servo'
+        state = dict(selected=False, fault=False, valid=True)
         def device():
-            buffer = b''
-            active_until = 0
-            active_id = None
-            latched_fault = rearm
-            while not stopped.is_set():
-                now = time.monotonic()
-                active = now < active_until
-                if not (stale and any(p['cmd']=='CLOSE' for p in packets)):
-                    msg = dict(event='telemetry', sensor_mode_selected=True, ina219_enabled=True, valid=True, shunt_verified=True,
-                               fault=bool(latched_fault or (fault and active)), current_a=0.7 if active else 0.1,
-                               bus_voltage_v=4.9, actuator_enabled=active, mcu_time_ms=100,
-                               shunt_voltage_mv=10, power_w=0.49, commanded_pulse_us=1500,
-                               detail='SYNTHETIC')
-                    os.write(master, (json.dumps(msg) + '\n').encode())
-                if active_id is not None and not active and not stale:
-                    os.write(master, (json.dumps(dict(id=active_id, ok=True, completed=True)) + '\n').encode())
-                    active_id = None
+            buf = b''
+            while not done.is_set():
+                if state['selected'] and failure != 'stale':
+                    packet = dict(event='telemetry', sensor_mode_selected=True, fsr_enabled=enabled,
+                                  valid=enabled and state['valid'], fault=state['fault'],
+                                  force_raw_adc=700, force_voltage_v=0.56 if enabled else None,
+                                  actuator_enabled=False, contact_checked=False, force_contact_detected=False)
+                    os.write(master, (json.dumps(packet)+'\n').encode())
                 if not select.select([master], [], [], 0.02)[0]:
                     continue
-                buffer += os.read(master, 4096)
-                while b'\n' in buffer:
-                    line, buffer = buffer.split(b'\n', 1)
-                    packet = json.loads(line)
-                    packets.append(packet)
-                    if packet['cmd'] == 'SET_SENSOR_MODE':
-                        os.write(master, (json.dumps(dict(id=packet['id'], ok=True, completed=True,
-                            sensor_mode_selected=True, ina219_enabled=packet['use_ina219'])) + '\n').encode())
-                    if packet['cmd'] == 'REARM':
-                        latched_fault = False
-                        os.write(master, (json.dumps(dict(id=packet['id'], ok=True, completed=True)) + '\n').encode())
-                    if packet['cmd'] == 'CLOSE':
-                        active_until = time.monotonic() + 0.15
-                        active_id = packet['id']
-
+                buf += os.read(master, 4096)
+                while b'\n' in buf:
+                    line, buf = buf.split(b'\n', 1)
+                    command = json.loads(line)
+                    commands.append(command)
+                    cmd = command['cmd']
+                    reply = dict(id=command['id'], ok=True, completed=True)
+                    if cmd == 'SET_SENSOR_MODE':
+                        state['selected'] = True
+                        reply.update(sensor_mode_selected=True, fsr_enabled=command['use_fsr'])
+                    if cmd == 'CLOSE':
+                        reply.update(contact_checked=True, force_contact_detected=failure != 'contact')
+                        if failure == 'invalid':
+                            state['valid'] = False
+                            continue
+                        if failure == 'timeout':
+                            continue
+                    os.write(master, (json.dumps(reply)+'\n').encode())
         worker = threading.Thread(target=device)
         worker.start()
-        args = ['/usr/bin/python3', str(SCRIPT), 'record', '--device', os.ttyname(slave),
-                '--label', 'cable_grip' if command else 'idle', '--output', str(folder),
-                '--seconds', '0.5', '--timeout', '0.3', '--stale-seconds', '0.1']
-        if command:
-            args += ['--command', 'CLOSE', '--angle-deg', '35']
-        if rearm:
-            args += ['--rearm']
+        args = ['/usr/bin/python3', str(ROOT/'firmware/test_gripper.py'), mode,
+                '--device', os.ttyname(slave), '--seconds', '0.15', '--timeout', '0.7']
+        if mode != 'sensor':
+            args += ['--rearm', '--command', 'CLOSE', '--angle-deg', '80']
+        if strict:
+            args += ['--require-contact']
         try:
-            result = subprocess.run(args, capture_output=True, text=True, timeout=5)
+            result = subprocess.run(args, capture_output=True, text=True, timeout=6)
+            end = time.monotonic()+0.5
+            while not any(c['cmd']=='STOP' for c in commands) and time.monotonic()<end:
+                time.sleep(0.01)
+            self.assertEqual(result.returncode, 1 if failure else 0, result.stderr)
+            self.assertTrue(any(c['cmd']=='STOP' for c in commands), result.stderr)
+            self.assertIs(commands[0]['use_fsr'], enabled)
+            motions = [c for c in commands if c['cmd'] in ('REARM', 'CLOSE', 'OPEN', 'HOME')]
+            self.assertEqual(len(motions), 0 if mode == 'sensor' or failure == 'stale' else 2)
         finally:
-            stopped.set()
-            worker.join(timeout=2)
-            os.close(master)
-            os.close(slave)
-        return result, packets
+            done.set(); worker.join(); os.close(master); os.close(slave)
 
-    def test_passive_and_commanded_trials(self):
-        with tempfile.TemporaryDirectory() as folder:
-            result, packets = self.capture(Path(folder) / 'idle')
-            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-            self.assertEqual([p['cmd'] for p in packets], ['SET_SENSOR_MODE'])
-            self.assertTrue(packets[0]['use_ina219'])
-            result, packets = self.capture(Path(folder) / 'grip', command=True, rearm=True)
-            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-            self.assertEqual(packets[1]['cmd'], 'REARM')
-            self.assertEqual(packets[2]['cmd'], 'CLOSE')
-            self.assertEqual(packets[2]['angle_deg'], 35)
-            self.assertEqual(packets[-1], dict(cmd='STOP', id=0))
-            data = json.loads((Path(folder) / 'grip/summary.json').read_text())
-            self.assertEqual(data['statistics']['peak_abs_current_a'], 0.7)
-            self.assertGreater(data['statistics']['active_samples'], 0)
-            self.assertTrue((Path(folder) / 'grip/samples.csv').is_file())
+    def test_separate_and_combined(self):
+        for mode in ('sensor', 'servo', 'both'):
+            with self.subTest(mode=mode):
+                self.exercise(mode, strict=mode == 'both')
 
-    def test_fault_and_stale_abort_with_stop_and_saved_evidence(self):
-        for option in ('fault', 'stale'):
-            with self.subTest(option=option), tempfile.TemporaryDirectory() as folder:
-                result, packets = self.capture(Path(folder) / 'failed', command=True, **{option: True})
-                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertEqual(packets[-1], dict(cmd='STOP', id=0))
-                data = json.loads((Path(folder) / 'failed/summary.json').read_text())
-                self.assertEqual(data['status'], 'failed')
-                self.assertIsNotNone(data['error'])
+    def test_failures_stop(self):
+        for failure in ('stale', 'invalid', 'timeout', 'contact'):
+            with self.subTest(failure=failure):
+                self.exercise('both', failure, strict=True)
 
-    def test_report_requires_repeats_margin_and_hardware_headroom(self):
-        with tempfile.TemporaryDirectory() as folder:
-            paths = []
-            for label in calibration.LABELS:
-                for index in range(3):
-                    path = Path(folder) / f'{label}-{index}.json'
-                    path.write_text(json.dumps(dict(status='recorded', label=label,
-                        statistics=dict(usable_samples=20, active_samples=10,
-                                        peak_abs_current_a=0.7, min_bus_voltage_v=4.9))))
-                    paths.append(str(path))
-            def report(extra, inputs=paths):
-                result = subprocess.run(['/usr/bin/python3', str(SCRIPT), 'report',
-                                         *inputs, *extra], capture_output=True, text=True, check=True)
-                return json.loads(result.stdout)
-            self.assertIsNone(report([])['candidate_max_current_a'])
-            args = ['--margin-a', '0.2', '--ceiling-a', '1.0']
-            self.assertEqual(report(args)['candidate_max_current_a'], 0.9)
-            self.assertIsNone(report(['--margin-a', '0.3', '--ceiling-a', '1.0'])['candidate_max_current_a'])
-            self.assertIsNone(report(args, paths[:-1] + [paths[0]])['candidate_max_current_a'])
-            self.assertIsNone(report(args, paths[:3])['candidate_max_current_a'])
-
-    def test_invalid_measurements_excluded(self):
-        rows = [dict(valid=True, shunt_verified=True, fault=False,
-                     current_a=-0.4, bus_voltage_v=4.8),
-                dict(valid=True, shunt_verified=False, fault=False,
-                     current_a=20, bus_voltage_v=5),
-                dict(valid=False, shunt_verified=True, fault=False,
-                     current_a=None, bus_voltage_v=None)]
-        stats = calibration.statistics_for(rows)
-        self.assertEqual(stats['usable_samples'], 1)
-        self.assertEqual(stats['peak_abs_current_a'], 0.4)
+    def test_motion_requires_explicit_options(self):
+        for args in (['sensor', '--rearm'], ['servo'], ['both', '--rearm', '--command', 'CLOSE'],
+                     ['both', '--rearm', '--command', 'CLOSE', '--angle-deg', 'nan']):
+            result = subprocess.run(['/usr/bin/python3', str(ROOT/'firmware/test_gripper.py'), *args],
+                                    capture_output=True, text=True, timeout=2)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn('No such file', result.stderr) # Validation occurs before opening hardware.
 
 
 if __name__ == '__main__':

@@ -3,14 +3,10 @@
 
 namespace config {
 constexpr uint8_t SERVO_PIN = 6;
-constexpr uint8_t SDA_PIN = 18;
-constexpr uint8_t SCL_PIN = 19;
-constexpr uint8_t INA_ADDRESS = 0x40;  // Verify address straps.
-// Verify the physical shunt (often labelled R100 = 0.1 ohm). This is provisional.
-constexpr float SHUNT_OHMS = 0.1f;
-constexpr bool SHUNT_VERIFIED = false;
-// INA219 mode is selected by ROS SET_SENSOR_MODE after USB connects.
-// Boot performs no I2C reads and permits no motion until selection and REARM.
+// Teensy 4.1 A0 is digital pin 14. 3.3V -> FSR -> A0 -> 10k -> GND.
+constexpr uint8_t FSR_PIN = 14;
+constexpr uint16_t ADC_MAX = 4095; // Explicit 12-bit acquisition.
+// Host selects FSR or explicit open-loop mode; selection never arms motion.
 // Fill from the exact servo model, unloaded mechanism trials and PSU ratings.
 // No servo pulses are sent until the configuration is explicitly enabled.
 constexpr bool ACTUATION_ENABLED = true;
@@ -26,19 +22,15 @@ constexpr float MIN_GRIPPER_ANGLE_DEG = 0.0f;
 constexpr float MAX_GRIPPER_ANGLE_DEG = 180.0f;
 constexpr float HOME_ANGLE_DEG = 90.0f; // Assumed half-open, not measured homing.
 // After host mode selection and explicit REARM, initialise to HOME once.
-constexpr bool HOME_ON_STARTUP = true;
+constexpr bool HOME_ON_STARTUP = false;
 constexpr uint32_t COMMAND_MS = 1000;
-constexpr float MAX_CURRENT_A = 0.0f;
-constexpr float MIN_BUS_V = 0.0f;
-constexpr float MAX_BUS_V = 0.0f;
-// Opt-in contact heuristic for CLOSE only. Calibrate before enabling.
-// Threshold must exceed free-closing load and remain below MAX_CURRENT_A.
-constexpr bool CURRENT_CONTACT_ENABLED = false;
-constexpr float CONTACT_CURRENT_A = 0.0f; // No guessed grip threshold.
-constexpr uint32_t CONTACT_IGNORE_MS = 200; // Ignore motor startup surge.
+// Calibrate raw ADC contact threshold on the mounted jaw; no kg/N conversion.
+constexpr bool FORCE_CONTACT_ENABLED = false;
+constexpr uint16_t CONTACT_THRESHOLD_ADC = 0; // Unset: cannot enable detector.
+constexpr uint32_t CONTACT_IGNORE_MS = 200; // Ignore initial mechanical settling.
 constexpr uint32_t CONTACT_SUSTAIN_MS = 150; // Consecutive healthy high readings.
 constexpr uint32_t SAMPLE_MS = 50;
-// Temporary quiet Serial Monitor mode; restore true before ROS/recording use.
-constexpr bool TELEMETRY_ENABLED = false;
+// Required for host watchdog and bench acquisition.
+constexpr bool TELEMETRY_ENABLED = true;
 constexpr uint32_t TELEMETRY_MS = 100;
 }
