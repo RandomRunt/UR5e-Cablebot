@@ -1,0 +1,3 @@
+# Optional isolated Python 3.10 worker dependencies, never installed into ROS Python.
+# This version loaded and ran the checkpoint in the recorded-image audit.
+ultralytics==8.4.173

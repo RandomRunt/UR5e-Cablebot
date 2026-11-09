@@ -6,6 +6,7 @@ on /cablebot/markers for RViz. The camera pose comes from TF at each image's tim
 so it works from the home scan and while the eye-in-hand camera moves.
 """
 import math
+from pathlib import Path
 
 import cv2
 import message_filters
@@ -20,8 +21,10 @@ from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import Buffer, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
+from ament_index_python.packages import get_package_share_directory
 from cablebot_interfaces.msg import BoxDetection, ConnectorDetection, PortDetection
 from .scene_detection import Settings, detect_scene, rect_corners
+from .yolo_scene import associate_yolo
 
 
 def yaw_quaternion(yaw):
@@ -51,11 +54,31 @@ class CablePoseEstimator(Node):
                         camera_info_topic='/camera/camera/color/camera_info',
                         frame='base_link', max_rate=10.0, tf_timeout=0.5, table_z=0.0,
                         min_depth=0.15, max_depth=1.5, box_length=0.20, box_width=0.08, box_top=0.12,
-                        black_max_value=65, plug_tip_offset=0.028, default_connector_type='')
+                        black_max_value=65, plug_tip_offset=0.028, default_connector_type='',
+                        detection_backend='geometric', yolo_model_path='',
+                        yolo_python='/usr/bin/python3', yolo_confidence=0.5,
+                        yolo_image_size=640, yolo_threads=2, yolo_timeout=2.0,
+                        yolo_startup_timeout=30.0, yolo_depth_tolerance=0.03)
         for key, value in defaults.items():
             self.declare_parameter(key, value)
         get = lambda name: self.get_parameter(name).value
         self.frame = get('frame')
+        self.backend = get('detection_backend')
+        if self.backend not in ('geometric', 'yolo'):
+            raise ValueError('detection_backend must be geometric or yolo')
+        if not math.isfinite(get('yolo_depth_tolerance')) or get('yolo_depth_tolerance') <= 0:
+            raise ValueError('yolo_depth_tolerance must be finite and positive')
+        self.detector = None
+        self.warned_yolo = False
+        if self.backend == 'yolo':
+            from .yolo_inference import YoloDetector
+            model = get('yolo_model_path') or str(
+                Path(get_package_share_directory('cablebot_perception')) / 'models' / 'cablebot_yolo.pt')
+            self.detector = YoloDetector(model, python=get('yolo_python'), confidence=get('yolo_confidence'),
+                                         image_size=get('yolo_image_size'), threads=get('yolo_threads'),
+                                         timeout=get('yolo_timeout'), startup_timeout=get('yolo_startup_timeout'))
+            self.get_logger().warning('YOLO26 class association enabled; geometric pose/depth checks retained. '
+                                      'Rotation robustness and physical grasp accuracy remain unverified.')
         self.settings = Settings(table_z=float(get('table_z')), min_depth=float(get('min_depth')),
                                  max_depth=float(get('max_depth')), box_size=(float(get('box_length')), float(get('box_width'))),
                                  box_top=float(get('box_top')), dark_value=int(get('black_max_value')),
@@ -122,6 +145,18 @@ class CablePoseEstimator(Node):
         k = self.info.k
         scene = detect_scene(image, values, (k[0], k[4], k[2], k[5]), rotation_matrix((r.x, r.y, r.z, r.w)),
                              np.array((t.x, t.y, t.z), np.float32), self.settings)
+        if self.detector is not None:
+            try:
+                detections = self.detector.predict(image)
+                scene = associate_yolo(scene, detections, values, (k[0], k[4], k[2], k[5]),
+                                       rotation_matrix((r.x, r.y, r.z, r.w)), (t.x, t.y, t.z),
+                                       self.settings.min_depth, self.settings.max_depth,
+                                       float(self.get_parameter('yolo_depth_tolerance').value))
+            except RuntimeError as ex:
+                if not self.warned_yolo:
+                    self.get_logger().error(f'YOLO perception stopped: {ex}; restart after fixing the worker')
+                    self.warned_yolo = True
+                return  # No synthetic/geometric fallback after YOLO failure.
         self.publish_scene(scene, rgb.header.stamp)
         self.publish_debug(image, scene, rgb.header)
 
@@ -173,8 +208,15 @@ class CablePoseEstimator(Node):
                 image[item['mask']] = image[item['mask']]//2 + np.array(colour, np.uint8)//2
         for cable in scene['cables']:
             image[cable['mask']] = (200, 0, 200)
+        for detection in scene.get('yolo', []):
+            x0, y0, x1, y1 = map(int, detection['bbox'])
+            colour = (0, 200, 0) if detection['accepted'] else (0, 150, 255)
+            cv2.rectangle(image, (x0, y0), (x1, y1), colour, 2)
+            label = '%s %.2f%s' % (detection['name'], detection['confidence'],
+                                    ' pose accepted' if detection['accepted'] else ' 2D only')
+            cv2.putText(image, label, (x0, max(15, y0 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, colour, 1)
         y = 20
-        lines = ['box %s' % ('%.0f%%' % (100*scene['box']['confidence']) if scene['box'] else 'not found'),
+        lines = [self.backend + ': box %s' % ('%.0f%%' % (100*scene['box']['confidence']) if scene['box'] else 'not found'),
                  'ports: ' + (', '.join(p['type'] for p in scene['ports']) or 'none'),
                  'cables: ' + (', '.join(c['type'] for c in scene['cables']) or 'none')]
         for line in lines:
@@ -183,6 +225,11 @@ class CablePoseEstimator(Node):
         debug = self.bridge.cv2_to_imgmsg(image, 'bgr8')
         debug.header = header
         self.debug.publish(debug)
+
+    def destroy_node(self):
+        if self.detector is not None:
+            self.detector.close()
+        super().destroy_node()
 
 
 def main(args=None):

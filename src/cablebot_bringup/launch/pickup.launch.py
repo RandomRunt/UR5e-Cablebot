@@ -18,6 +18,7 @@ def start(context):
         'robot_mode': 'fake', 'robot_ip': '', 'robot_calibration': '',
         'launch_robot': 'true', 'launch_d435': 'true', 'launch_sim_camera': 'false',
         'launch_perception': 'true', 'launch_gripper': 'true', 'launch_mission': 'true',
+        'perception_backend': 'geometric',
         'simulation_scene': 'auto', 'end_effector_stub': 'false',
         'end_effector': 'gripper', 'workcell': 'true', 'gripper_config': '', 'workcell_config': '',
         'launch_rviz': 'true', 'sim_scene': '0.25,0.25,0.0,0.475,0.30,90.0', 'sim_cable_type': 'usb_a',
@@ -61,7 +62,7 @@ def start(context):
                               'velocity_scale', 'headless_mode']),
         ('d435', 'd435', ['d435_serial', 'd435_color_profile', 'd435_depth_profile']),
         ('sim_camera', 'sim_camera', ['sim_scene', 'sim_cable_type']),
-        ('perception', 'perception', ['pickup_config']),
+        ('perception', 'perception', ['pickup_config', 'perception_backend']),
         ('gripper', 'gripper', ['gripper_mode', 'gripper_serial', 'pickup_config']),
         ('mission', 'mission', ['pickup_config', 'pickup_orientation_calibrated', 'tcp_z_offset']),
     ]:

@@ -23,6 +23,7 @@ bringup:
     workcell_config: ''    # Empty = cablebot_description/config/workcell.yaml
     launch_d435: true
     launch_perception: true
+    perception_backend: geometric # geometric (rendered simulator) or yolo (learned class + geometric pose)
     launch_gripper: true
     launch_mission: true
 
@@ -50,6 +51,16 @@ cable_pose_estimator:
     # Cable type without a colour label (blue = usb_a, yellow = rj45). Width alone cannot
     # separate the two plugs, so this is an ASSUMPTION; '' makes the mission refuse them.
     default_connector_type: usb_a
+    # YOLO mode requires an unambiguous learned match; the default type is not used
+    # as learned evidence. Torch runs separately from Humble's cv_bridge/NumPy.
+    yolo_python: /usr/bin/python3 # Python 3.10 with Ultralytics; may be an absolute venv path
+    yolo_model_path: ''          # empty = installed Cablebot four-class YOLO26n checkpoint
+    yolo_confidence: 0.5         # actual score is propagated to mission confidence checks
+    yolo_image_size: 640
+    yolo_threads: 2
+    yolo_timeout: 2.0
+    yolo_startup_timeout: 30.0
+    yolo_depth_tolerance: 0.03   # m; measured grasp depth must agree with geometric pose
 
 mission_controller:
   ros__parameters:

@@ -52,7 +52,9 @@ Only **Ubuntu 22.04 LTS with ROS 2 Humble** is supported. The shell entrypoints 
 rosdep install --from-paths src --ignore-src -r -y
 ```
 
-Perception uses `cv_bridge`, OpenCV, `message_filters` and `tf2_ros`. The D435 hardware additionally needs the upstream `realsense2_camera` package. Firmware uses ArduinoJson 7. No model weights are needed.
+Perception uses `cv_bridge`, OpenCV, `message_filters` and `tf2_ros`. The D435 hardware additionally needs the upstream `realsense2_camera` package. Firmware uses ArduinoJson 7. Geometric perception needs no learned runtime.
+The optional YOLO backend ships a trained four-class checkpoint and uses an
+isolated Python 3.10 worker; see section 4 below.
 
 ### Simulation of the full mission (no devices)
 
@@ -420,6 +422,60 @@ scripts/cablebot.sh depth \
 
 Without the camera mount in the robot model, perception logs a missing TF and publishes nothing. Do not invent a transform to make it run: measure it (`docs/MOTION_PLANNING.md` section 3).
 
+### YOLO26 connector/port classification
+
+The model from `vision/yolo` is now included in staging. Enable it explicitly:
+
+```bash
+scripts/cablebot.sh pickup perception_backend:=yolo
+# Standalone perception, with the robot model/TF already running:
+scripts/cablebot.sh depth -p detection_backend:=yolo
+```
+
+These commands keep normal plan-only defaults. Select your real robot/camera and
+measured configuration separately; `perception_backend:=yolo` never enables motion.
+For a local YAML, set `bringup.ros__parameters.perception_backend: yolo`.
+`sim-run` / `sim-mission` keep `geometric` by default because their rendered images
+are not the model's training distribution. YOLO mode never substitutes an assumed
+connector type or geometric-only target when a learned match is missing.
+
+The ROS node retains the timestamped D435 TF, depth-derived box and geometric
+cable/port poses. YOLO provides classes and actual confidence, matched one-to-one
+against projected geometric grasp/port points. Unmatched/ambiguous boxes and
+explicit label/port-size class disagreements are withheld. Cable grasps also
+require local measured depth consistent with the calibrated pose. This preserves
+orientation/approach logic; a 2D box alone is never a motion target. Topics remain
+`/cable_pose`, `/port_box_pose` and `/port_pose` in `base_link`. Debug-image boxes
+are green for an accepted geometric pose, orange for a 2D-only detection.
+
+Torch runs in a separate process so its NumPy/OpenCV cannot replace Humble's
+system packages in `cv_bridge`. `yolo_python` defaults to `/usr/bin/python3`; the
+worker can use that interpreter's installed user-site Ultralytics while the ROS
+node remains under `PYTHONNOUSERSITE=1`. If dependencies are missing, install them
+in a separate **Python 3.10** environment and set the absolute interpreter path:
+
+```bash
+/usr/bin/python3 -m venv "$HOME/.venvs/cablebot-yolo"
+"$HOME/.venvs/cablebot-yolo/bin/python" -m pip install \
+  -r src/cablebot_perception/requirements-yolo.txt
+```
+
+Then set `cable_pose_estimator.ros__parameters.yolo_python` in your YAML to the
+absolute `/home/USER/.venvs/cablebot-yolo/bin/python` path (YAML does not expand
+shell variables). This worker environment needs no ROS packages. Startup errors
+are explicit; worker crashes/timeouts stop detection publication until restart,
+without falling back to geometric targets. Existing observations still expire
+under the mission's freshness checks.
+
+Other node parameters: `yolo_confidence: 0.5`, `yolo_image_size: 640`,
+`yolo_threads: 2`, `yolo_timeout: 2.0`, `yolo_startup_timeout: 30.0`,
+`yolo_depth_tolerance: 0.03` m, and `yolo_model_path: ''` (installed checkpoint).
+The model's recorded-image audit found good clear-view detections but serious
+rotation-dependent misses and connector/port confusion. Geometric agreement
+reduces unsupported poses but does not establish robust recognition. Train and
+validate rotated/oblique views, TCP accuracy and keyed heading before physical
+pickup. This integration is not calibration or hardware validation.
+
 ## 5. Gripper by itself
 
 Mock terminal:
@@ -623,6 +679,9 @@ source scripts/env.sh
 # Optional uncalibrated tool variant: append --stub
 /usr/bin/python3 tests/test_mock_mission.py
 /usr/bin/python3 tests/test_gripper_serial.py
+/usr/bin/python3 tests/test_yolo_perception.py # class/geometry, depth and ambiguity checks
+/usr/bin/python3 tests/test_yolo_worker.py # actual isolated model + protocol failures; optional deps
+/usr/bin/python3 tests/test_yolo_ros.py # run separately: synthetic RGB-D/TF, actual model, DDS domain 90
 /usr/bin/python3 tests/test_gripper_transport.py
 /usr/bin/python3 tests/test_gripper_calibration.py # passive/servo/combined PTY bench tests
 /usr/bin/python3 tests/test_fsr_mission.py # run separately: FSR PTY + mock motion, DDS domain 89

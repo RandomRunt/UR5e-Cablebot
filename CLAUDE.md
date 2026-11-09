@@ -35,7 +35,10 @@ scene + RViz, no devices), `sim-run` (one command: whole mission on the fake rob
 ## Architecture (big picture)
 
 - **Data flow:** D435 (realsense2_camera, or the rendered `sim_d435` in simulation) → `cable_pose_estimator` →
-  `/cable_pose`, `/port_box_pose`, `/port_pose` in `base_link`, using the camera TF at each image's time. `mission_controller` consumes them. It drives
+  `/cable_pose`, `/port_box_pose`, `/port_pose` in `base_link`, using the camera TF at each image's time.
+  Optional `perception_backend:=yolo` associates learned classes with the existing geometric/depth poses;
+  unmatched/ambiguous observations are withheld. Torch runs in an isolated Python 3.10 worker, keeping
+  its dependencies out of ROS cv_bridge. Simulation defaults geometric. `mission_controller` consumes them. It drives
   motion only through `/motion/*` services (`move`, `named`, `stop`, `rearm`, `held_connector`,
   `insertion_contact`) and the gripper through the `/gripper_command` action (default mocks/measured-width) or
   `/gripper/control` (`gripper_interface: control`, FSR CLOSE contact required). It exposes `/mission/next|reset|stop`

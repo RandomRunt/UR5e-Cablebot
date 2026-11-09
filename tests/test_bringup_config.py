@@ -68,6 +68,15 @@ class BringupConfigTest(unittest.TestCase):
             self.assertEqual(values['d435_depth_profile'], '0,0,0')
             self.assertEqual(values['d435_serial'], '_123456')
 
+    def test_yolo_backend_is_forwarded_without_changing_motion_gates(self):
+        path = ROOT / 'src/cablebot_bringup/config/bringup.yaml'
+        context = self.load(path, perception_backend='yolo')
+        self.assertEqual(context.launch_configurations['execute'], 'false')
+        self.assertEqual(context.launch_configurations['scene_ready'], 'false')
+        node = module('perception').start(context)[0]
+        values = evaluate_parameters(context, node._Node__parameters)
+        self.assertEqual(values[-1]['detection_backend'], 'yolo')
+
     def test_rendered_camera_refused_with_real_robot(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'real.yaml'

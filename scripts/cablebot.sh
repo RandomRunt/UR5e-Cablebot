@@ -27,6 +27,7 @@ case "$command_name" in
     exec ros2 launch cablebot_bringup pickup.launch.py \
       robot_mode:=fake launch_robot:=true launch_rviz:=true \
       launch_d435:=false launch_sim_camera:=true launch_perception:=true \
+      perception_backend:=geometric \
       launch_gripper:=true gripper_mode:=mock launch_mission:=true \
       simulation_scene:=true end_effector_stub:=false end_effector:=gripper workcell:=true \
       tcp_link:=auto execute:=true scene_ready:=true pickup_orientation_calibrated:=true \
