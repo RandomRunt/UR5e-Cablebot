@@ -37,6 +37,12 @@ class BringupConfigTest(unittest.TestCase):
         self.assertEqual(settings['execute'], 'false')
         self.assertEqual(settings['gripper_mode'], 'disabled')
         self.assertEqual(settings['pickup_config'], str(path))
+        config = yaml.safe_load(path.read_text())
+        gripper = config['gripper_controller']['ros__parameters']
+        self.assertFalse(gripper['command_enabled'])
+        self.assertTrue(gripper['use_fsr'])
+        self.assertTrue(gripper['require_force_contact'])
+        self.assertEqual(config['mission_controller']['ros__parameters']['gripper_interface'], 'action')
         # Exercise the actual ROS parameter-file parser, including the bringup block.
         from rclpy.context import Context
         ros_context = Context()
@@ -50,21 +56,30 @@ class BringupConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'local.yaml'
             path.write_text(yaml.safe_dump({'bringup': {'ros__parameters': {
-                'webcam_device': '/dev/video8', 'webcam_calibration': 'table.json',
-                'launch_d435': False, 'd435_serial': '_123456',
+                'gripper_serial': '/dev/ttyUSB8', 'gripper_config': 'tool.yaml',
+                'launch_d435': False, 'd435_serial': '_123456', 'd435_color_profile': '640,480,15',
             }}}))
-            context = self.load(path, webcam_device='/dev/video4', execute='false')
+            context = self.load(path, gripper_serial='/dev/ttyUSB4', execute='false')
             values = context.launch_configurations
-            self.assertEqual(values['webcam_device'], '/dev/video4')
-            self.assertEqual(values['webcam_calibration'], str(Path(directory) / 'table.json'))
+            self.assertEqual(values['gripper_serial'], '/dev/ttyUSB4')
+            self.assertEqual(values['gripper_config'], str(Path(directory) / 'tool.yaml'))
             self.assertEqual(values['launch_d435'], 'false')
+            self.assertEqual(values['d435_color_profile'], '640,480,15')
+            self.assertEqual(values['d435_depth_profile'], '0,0,0')
             self.assertEqual(values['d435_serial'], '_123456')
+
+    def test_rendered_camera_refused_with_real_robot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'real.yaml'
+            path.write_text(yaml.safe_dump({'bringup': {'ros__parameters': {'launch_sim_camera': True}}}))
+            with self.assertRaisesRegex(ValueError, 'simulation only'):
+                self.load(path, robot_mode='real')
 
     def test_unknown_setting_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'bad.yaml'
-            path.write_text('bringup:\n  ros__parameters:\n    webcm_device: /dev/video0\n')
-            with self.assertRaisesRegex(ValueError, 'webcm_device'):
+            path.write_text('bringup:\n  ros__parameters:\n    webcam_device: /dev/video0\n')
+            with self.assertRaisesRegex(ValueError, 'webcam_device'):
                 self.load(path)
 
 

@@ -1,0 +1,44 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="$(arg name)">
+  <!-- Single Cablebot robot description used by the UR driver (robot_state_publisher),
+       MoveIt, the motion endpoint and RViz. Options are xacro args so the launch file
+       can bake them into a small wrapper for ur_control.launch.py.
+
+       end_effector: none | stub | gripper
+       table_visual: reference lab table mesh (visual only)
+       workcell:     PC / backplate / port / cable frames + visuals -->
+  <xacro:arg name="initial_positions_file" default="$(find cablebot_description)/config/initial_positions.yaml"/>
+  <xacro:arg name="end_effector" default="gripper"/>
+  <xacro:arg name="table_visual" default="true"/>
+  <xacro:arg name="workcell" default="true"/>
+  <xacro:arg name="show_cable" default="true"/>
+  <xacro:arg name="show_fixture" default="true"/>
+  <xacro:arg name="gripper_config" default="$(find cablebot_description)/config/gripper.yaml"/>
+  <xacro:arg name="workcell_config" default="$(find cablebot_description)/config/workcell.yaml"/>
+
+  <!-- Preserve every upstream UR argument, including hardware/calibration arguments. -->
+  <xacro:include filename="$(find ur_description)/urdf/ur.urdf.xacro"/>
+  <xacro:include filename="end_effector_stub.xacro"/>
+  <xacro:include filename="cablebot_gripper.xacro"/>
+  <xacro:include filename="cablebot_workcell.xacro"/>
+
+  <xacro:if value="$(arg table_visual)">
+    <xacro:property name="scene" value="${xacro.load_yaml('$(find cablebot_description)/config/simulation_scene.yaml')}"/>
+    <link name="table_link">
+      <visual>
+        <origin xyz="${' '.join(map(str, scene['table_visual']['xyz']))}" rpy="${' '.join(map(str, scene['table_visual']['rpy']))}"/>
+        <geometry><mesh filename="package://cablebot_description/meshes/table/Table_camera_free.obj"/></geometry>
+      </visual>
+      <!-- Collision table is a WORLD object in MoveIt, not a robot self-collision link. -->
+    </link>
+    <joint name="table_link_joint" type="fixed"><parent link="base_link"/><child link="table_link"/></joint>
+  </xacro:if>
+
+  <xacro:property name="ee" value="$(arg end_effector)"/>
+  <xacro:if value="${ee == 'stub'}"><xacro:cablebot_end_effector_stub/></xacro:if>
+  <xacro:if value="${ee == 'gripper'}"><xacro:cablebot_gripper config="$(arg gripper_config)"/></xacro:if>
+
+  <xacro:if value="$(arg workcell)">
+    <xacro:cablebot_workcell config="$(arg workcell_config)" show_cable="$(arg show_cable)" show_fixture="$(arg show_fixture)"/>
+  </xacro:if>
+</robot>

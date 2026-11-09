@@ -1,0 +1,89 @@
+# PC / backplate workcell: one file drives BOTH the URDF frames/visuals
+# (robot_state_publisher TF) and the MoveIt collision objects.
+# Frame: UR `world` (= base_link origin for the standard UR description).
+#
+# ALL VALUES ARE PLACEHOLDERS until measured on the real bench  [MEASURE].
+# Measure with the robot: jog the TCP to each corner/port and read the pose
+# (see docs/MOTION_PLANNING.md "Measuring the workcell").
+frame_id: world
+measured: false
+
+# Default port box pose, used until the D435 has seen the box (the mission then moves
+# these collision objects to the detected pose). Top surface 120 mm above the table
+# (team, 2026-11-04), 200 long x 80 wide mm, ports on the TOP face, facing up. Place it with its LONG side facing the robot (long axis
+# along base y). When inserting, the gripper is horizontal and its body points
+# back toward the robot (-x); the narrow 80 mm width keeps the ports 40 mm from
+# that edge, so the jaws, camera and housing stay clear of the box.
+# Box POSITION on the table is still a placeholder.  [MEASURE xyz]
+pc_case:
+  size: [0.08, 0.20, 0.12]       # x (away from robot), y (along the long side), height
+  xyz: [0.475, 0.30, 0.06]       # box centre (sits on the table, z = 0)
+  rpy: [0.0, 0.0, 0.0]
+  color: [0.15, 0.15, 0.18, 0.9]
+
+# Rear I/O backplate. Its origin is the outer (top) face centre; +z points INTO
+# the PC (= the insertion direction, here straight down); +x is along world +x.
+backplate:
+  size: [0.08, 0.20, 0.004]      # local x, local y, thickness (= box top face)
+  xyz: [0.475, 0.30, 0.12]
+  rpy: [3.14159265358979, 0.0, 0.0]
+  color: [0.75, 0.75, 0.78, 1.0]
+
+# Port frames, relative to the backplate frame (local x = base x, local y = -base y,
+# +z = straight down = insertion direction). Yaw pi (2026-11-02): the gripper inserts
+# from the FAR side of the box, reaching over it with its body pointing back toward the
+# robot. That pose is reachable with the same arm posture as home (elbow up, wrist
+# down); from the robot side only wrist-up / elbow-down postures fit, which forced a
+# wrist flip on the real robot. Ports sit on the box centre line,
+# along its length; positions along the length are placeholders.  [MEASURE xyz]
+# Local +x sets which way the gripper faces the port (tool approach axis). The
+# flat-lying plug is gripped across its WIDTH, so it enters with its wide side
+# along local y (the box length): opening = [narrow along x, wide along y].
+# Change rpy[2] (pi) if a plug enters upside down (USB-A tongue / RJ45 latch).
+ports:
+  - name: port_usb_a
+    type: usb_a
+    xyz: [0.0, -0.05, 0.0]        # 40 mm from the robot-side edge, base y = 0.35
+    rpy: [0.0, 0.0, 3.14159265358979]  # insert from the FAR side (see above)
+    opening: [0.0045, 0.0125]     # USB-A receptacle (h x w)
+  - name: port_rj45
+    type: rj45
+    xyz: [0.0, 0.05, 0.0]         # base y = 0.25
+    rpy: [0.0, 0.0, 3.14159265358979]  # insert from the FAR side (see above)
+    opening: [0.0115, 0.0145]     # RJ45 jack (h x w)
+
+# Representative cable pick pose used by the demo path when no live
+# /cable_pose detection is used. +z points UP out of the table; the grasp
+# approaches along -z. Also carries the cable/connector URDF visual.
+cable_pick:
+  name: cable_pick
+  type: usb_a
+  xyz: [0.25, 0.25, 0.03]          # between robot base and port box, on the table centre line
+  rpy: [0.0, 0.0, 3.14159265358979]  # plug tip AWAY from the robot = the gripper's home orientation (no turn before the pick)
+
+# Camera mounting frames. The RealSense driver publishes camera_link -> optical
+# frames itself; D435 detections reach base_link only through THIS transform.
+# It is published ONLY when calibrated: true, so an unmeasured guess can never
+# move the robot.
+#
+# The D435 is mounted ON THE GRIPPER (eye-in-hand), so its parent is the flange
+# (tool0) and it moves with the arm. The mission converts each detection with the
+# TF at the image timestamp, i.e. the arm pose when the picture was taken.
+# All D435 detections reach the base frame through this transform, so errors here become
+# pick and insertion errors. Team photos and measurements (2026-11-02): under the camera
+# end of the plate, 110 mm from the flange centre, 25 mm thick along the plate (y -0.0975),
+# just below the 5 mm plate (tool z 0.005 .. 0.030), lens facing tool +z, 90 mm side across
+# the plate. camera_link is on the front glass (z 0.030), 17.5 mm off the body centre.
+# VERIFY with docs/MOTION_PLANNING.md section 3.  [MEASURE]
+cameras:
+  - name: camera_link        # realsense2_camera root frame (camera:=camera)
+    parent: tool0
+    xyz: [0.0175, -0.0975, 0.030]
+    rpy: [0.0, -1.5707963267949, -1.5707963267949]  # optical axis = tool z; 90 mm side along tool x
+    calibrated: true
+    # D435 body (Intel datasheet 90 x 25 x 25 mm) + 2 mm margin, in camera_link
+    # axes (x optical, y left, z up). camera_link is the left imager, 17.5 mm off
+    # the body centre; the front glass is at x = 0.
+    collision:
+      size: [0.029, 0.094, 0.029]
+      xyz: [-0.0125, -0.0175, 0.0]

@@ -9,7 +9,6 @@ setup(
                 ('share/cablebot_perception/config', glob('config/*.yaml') + glob('config/*.md'))],
     install_requires=['setuptools'], zip_safe=True,
     maintainer='Cablebot team', maintainer_email='cablebot@example.com',
-    description='Webcam workspace and D435 connector/port perception.', license='MIT',
-    entry_points={'console_scripts': ['cable_pose_estimator = cablebot_perception.cable_pose_estimator:main',
-                                        'port_locator = cablebot_perception.port_locator:main']},
+    description='D435 scene perception: port box, ports and cables.', license='MIT',
+    entry_points={'console_scripts': ['cable_pose_estimator = cablebot_perception.cable_pose_estimator:main']},
 )

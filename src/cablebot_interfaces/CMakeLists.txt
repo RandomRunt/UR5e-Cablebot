@@ -5,7 +5,7 @@ find_package(rosidl_default_generators REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
-  "msg/WorkspaceWaypoints.msg"
+  "msg/BoxDetection.msg"
   "msg/ConnectorDetection.msg"
   "msg/PortDetection.msg"
   "msg/GripperState.msg"
@@ -15,6 +15,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "action/ManipulateCable.action"
   "srv/VerifyConnection.srv"
   "srv/MoveToPose.srv"
+  "srv/MoveToNamed.srv"
   DEPENDENCIES geometry_msgs std_msgs
 )
 ament_export_dependencies(rosidl_default_runtime)

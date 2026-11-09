@@ -34,7 +34,7 @@ class SimulationSceneTest(unittest.TestCase):
         expected = {'backWall':([2.4,.04,1.],[.85,-.25,.5]),
                     'sideWall':([.04,1.2,1.],[-.3,.25,.5]),
                     'frontWall':([1.5,.04,1.],[.48,.70,.36]),
-                    'ceiling':([1.5,1.,.04],[.5,.25,.9])}
+                    'ceiling':([1.5,1.,.04],[.5,.25,1.1])}
         self.assertEqual(set(actual),set(expected)|{'table'})
         for name,(size,xyz) in expected.items():
             obj=actual[name]
@@ -66,7 +66,7 @@ class SimulationSceneTest(unittest.TestCase):
             joints=model.findall('ros2_control/joint')
             positions={j.attrib['name']:float(j.find("state_interface[@name='position']/param").text)
                        for j in joints}
-            self.assertAlmostEqual(positions['elbow_joint'],-1.57079632679)
+            self.assertAlmostEqual(positions['elbow_joint'],-0.0215)  # = named_targets.home
         mesh=self.model().find("link[@name='table_link']/visual/geometry/mesh").attrib['filename']
         self.assertTrue((self.share/mesh.split('package://cablebot_description/')[1]).is_file())
 
@@ -95,8 +95,8 @@ class SimulationSceneTest(unittest.TestCase):
         self.assertEqual(len(pairs),1)
         self.assertEqual({pairs[0].attrib['link1'],pairs[0].attrib['link2']},
                          {'wrist_3_link','end_effector_stub_link'})
-        for overrides in ({'robot_mode':'real','simulation_scene':'true'},
-                          {'robot_mode':'real','end_effector_stub':'true'},
+        # Real + explicit simulation_scene:=true is now allowed (see test_motion_description).
+        for overrides in ({'robot_mode':'real','end_effector_stub':'true'},
                           {'simulation_scene':'false','end_effector_stub':'true'}):
             with self.assertRaises(ValueError):robot.start(context(**overrides))
 

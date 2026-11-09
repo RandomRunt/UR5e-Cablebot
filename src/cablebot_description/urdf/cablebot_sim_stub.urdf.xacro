@@ -1,6 +1,7 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="$(arg name)">
-  <!-- Separate wrapper lets the upstream driver use exactly the same stub setting. -->
-  <xacro:arg name="end_effector_stub" default="true"/>
-  <xacro:include filename="cablebot_sim.urdf.xacro"/>
+  <!-- Legacy wrapper: UR5e + reference table + uncalibrated orange stub. -->
+  <xacro:arg name="end_effector" default="stub"/>
+  <xacro:arg name="workcell" default="false"/>
+  <xacro:include filename="cablebot.urdf.xacro"/>
 </robot>

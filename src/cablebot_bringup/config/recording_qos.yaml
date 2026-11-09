@@ -4,17 +4,7 @@
   durability: transient_local
   history: keep_all
 
-# Match sensor-data publishers, including V4L2 best-effort camera streams.
-/webcam/image_raw:
-  reliability: best_effort
-  durability: volatile
-  history: keep_last
-  depth: 10
-/webcam/camera_info:
-  reliability: best_effort
-  durability: volatile
-  history: keep_last
-  depth: 10
+# Match the D435 best-effort sensor-data publishers.
 /camera/camera/color/image_raw:
   reliability: best_effort
   durability: volatile

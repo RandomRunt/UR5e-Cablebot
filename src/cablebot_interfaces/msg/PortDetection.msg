@@ -1,4 +1,4 @@
-# Optional RGB-D refinement; baseline targets come from registered URDF frames.
+# One port opening seen by the D435. Pose +z points down into the port, +y along its wide side.
 std_msgs/Header header
 string port_id
 string connector_type

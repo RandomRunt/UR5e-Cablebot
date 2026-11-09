@@ -1,15 +1,33 @@
 # Cablebot robot and table description
 
-This populated package adds a simulation table and an optional custom-tool stub
-to upstream `ur_description` UR5e. It does not replace UR driver calibration.
+This package adds the Cablebot gripper, PC/backplate/port/cable frames, a
+simulation table and an optional custom-tool stub to upstream `ur_description`
+UR5e. It does not replace UR driver calibration.
+
+- `urdf/cablebot.urdf.xacro`: single model used by the UR driver's
+  robot_state_publisher, MoveIt, the motion endpoint and RViz. Args:
+  `end_effector` (none/stub/gripper), `table_visual`, `workcell`, `show_cable`,
+  `gripper_config`, `workcell_config`. The launch file bakes them into a generated
+  wrapper because `ur_control.launch.py` forwards only UR arguments to xacro.
+- `urdf/cablebot_gripper.xacro` + `config/gripper.yaml`: CAD housing visual
+  (`meshes/gripper/end_effector_housing.stl`, exported from
+  `gripper/CAD/CustomEndEffectorHousing.step`, bolted to the UR 50 mm PCD),
+  housing and jaw-envelope collision boxes, `gripper_tcp`. Jaw envelope and TCP
+  are **placeholders until measured**. `EndEffectorMountInsert.step` is not
+  modelled: its assembly position in the CAD export is ambiguous.
+- `urdf/cablebot_workcell.xacro` + `config/workcell.yaml`: `pc_case_link`,
+  `pc_backplate`, `port_usb_a`, `port_rj45` (+z = insertion direction),
+  `cable_pick` with a USB-A cable visual, and calibrated camera mounts only. The
+  same file feeds the `pc_case`/`backplate` MoveIt world objects.
+  **Placeholders until measured**; see `docs/MOTION_PLANNING.md`.
 
 - `urdf/cablebot_sim.urdf.xacro`: UR5e + camera-free reference table visual.
 - `urdf/end_effector_stub.xacro`: replace this with your own measured tool/CAD.
 - `config/simulation_scene.yaml`: reference table collision box and four boundary
   boxes copied numerically from Burger Bot; IDs `table`, `backWall`, `sideWall`,
   `frontWall`, `ceiling`, all in `world`. See [provenance](THIRD_PARTY.md).
-- `config/initial_positions.yaml`: fake-only folded initial joint state, not a
-  command to move any real robot home.
+- `config/initial_positions.yaml`: fake-only initial joint state (the motion home
+  pose, below the ceiling), not a command to move any real robot home.
 
 `simulation_scene:=auto` enables this setup in fake mode and disables it in real
 mode. `simulation_scene:=false` restores the upstream empty-arm setup and startup

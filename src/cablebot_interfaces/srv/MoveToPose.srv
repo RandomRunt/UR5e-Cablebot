@@ -1,6 +1,13 @@
 geometry_msgs/PoseStamped target
 bool cartesian
 bool execute
+# Optional, free-space only: straight-line displacement (target frame) that will
+# follow this move, e.g. a port descent. The IK goal is chosen so the arm
+# configuration stays valid for that whole line. Zero = not used.
+geometry_msgs/Vector3 follow_up
+# Optional: slower velocity scaling for this move only (e.g. insertion).
+# 0 = configured default; never faster than the configured default.
+float64 velocity_scale
 ---
 bool success
 string reason

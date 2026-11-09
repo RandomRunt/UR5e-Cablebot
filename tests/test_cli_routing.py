@@ -29,12 +29,14 @@ class CliRouting(unittest.TestCase):
         self.assertEqual(values['robot_mode'], 'fake')
         self.assertEqual(values['launch_robot'], 'true')
         self.assertEqual(values['launch_rviz'], 'true')
-        for name in ('webcam', 'd435', 'perception', 'gripper', 'mission'):
+        for name in ('d435', 'perception', 'gripper', 'mission'):
             self.assertEqual(values['launch_' + name], 'false')
         for name in ('execute', 'scene_ready', 'end_effector_stub'):
             self.assertEqual(values[name], 'false')
         self.assertEqual(values['simulation_scene'], 'true')
-        self.assertEqual(values['tcp_link'], 'tool0')
+        self.assertEqual(values['tcp_link'], 'auto')
+        self.assertEqual(values['end_effector'], 'gripper')
+        self.assertEqual(values['workcell'], 'true')
 
     def test_sim_forwards_explicit_simulation_options(self):
         args = self.route('sim', 'end_effector_stub:=true', 'tcp_link:=gripper_tcp',
@@ -50,8 +52,7 @@ class CliRouting(unittest.TestCase):
         self.assertEqual(values['simulation_scene'], 'false')
 
     def test_sim_rejects_physical_subsystems(self):
-        for option in ('robot_mode:=real', 'launch_robot:=false', 'launch_webcam:=true',
-                       'launch_d435:=true', 'launch_perception:=true',
+        for option in ('robot_mode:=real', 'launch_robot:=false', 'launch_d435:=true', 'launch_perception:=true',
                        'launch_gripper:=true', 'launch_mission:=true'):
             with self.subTest(option=option):
                 with self.assertRaises(subprocess.CalledProcessError) as error:
@@ -59,17 +60,31 @@ class CliRouting(unittest.TestCase):
                 self.assertEqual(error.exception.returncode, 2)
                 self.assertIn(b'sim requires fake hardware', error.exception.stderr)
 
-    def test_webcam_legacy_device_and_forwarding(self):
-        args = self.route('webcam', '-p', 'device:=/dev/video-test',
-                          '-p', 'image_size:=[800,600]')
-        self.assertEqual(args[:3], ['run', 'v4l2_camera', 'v4l2_camera_node'])
-        self.assertIn('__ns:=/webcam', args)
-        self.assertEqual(args[-4:], ['-p', 'video_device:=/dev/video-test',
-                                    '-p', 'image_size:=[800,600]'])
+    def test_webcam_commands_are_gone(self):
+        script = (ROOT / 'scripts/cablebot.sh').read_text()
+        self.assertNotIn('webcam', script)
+        self.assertNotIn('port_locator', script)
+
+    def test_run_commands_choose_their_mode_and_real_run_keeps_its_checks(self):
+        cli = (ROOT / 'scripts/cablebot.sh').read_text()
+        self.assertIn('run_mission.sh" sim "$@"', cli)
+        self.assertIn('run_mission.sh" real "$@"', cli)
+        script = (ROOT / 'scripts/run_mission.sh').read_text()
+        for needed in ('setting_true pickup_orientation_calibrated', 'setting_true payload_geometry_configured',
+                       'ask_run', '/motion/stop', 'speed=0.1'):
+            self.assertIn(needed, script)
+        # The gates stay the operator's: the script must not assert them itself.
+        self.assertNotIn('pickup_orientation_calibrated:=true', script)
+        self.assertNotIn('payload_geometry_configured:=true', script)
+
+    def test_sim_mission_is_fake_with_rendered_camera(self):
+        args = self.route('sim-mission', 'sim_scene:=0.3,0.2,10,0.5,0.3,20')
+        for expected in ('robot_mode:=fake', 'launch_d435:=false', 'launch_sim_camera:=true', 'gripper_mode:=mock',
+                         'launch_perception:=true', 'launch_mission:=true', 'sim_scene:=0.3,0.2,10,0.5,0.3,20'):
+            self.assertIn(expected, args)
 
     def test_renamed_nodes(self):
         for command, package, executable in [
-                ('workspace', 'cablebot_perception', 'port_locator'),
                 ('depth', 'cablebot_perception', 'cable_pose_estimator'),
                 ('gripper-mock', 'cablebot_gripper', 'gripper_controller'),
                 ('gripper-serial', 'cablebot_gripper', 'gripper_controller')]:
@@ -97,6 +112,16 @@ class CliRouting(unittest.TestCase):
         self.assertEqual(self.route('gripper-stop')[2], '/gripper/stop')
         self.assertEqual(self.route('gripper-rearm')[2], '/gripper/rearm')
         self.assertEqual(self.route('gripper-telemetry'), ['topic', 'echo', '/gripper/telemetry'])
+
+    def test_home_and_representative_path(self):
+        args = self.route('home')
+        self.assertEqual(args[:4], ['service', 'call', '/motion/named',
+                                    'cablebot_interfaces/srv/MoveToNamed'])
+        self.assertIn('execute: false', args[-1])
+        self.assertIn('execute: true', self.route('home-move')[-1])
+        self.assertEqual(self.route('demo', '-p', 'execute:=true'),
+                         ['run', 'cablebot_mission', 'representative_path', '--ros-args',
+                          '-p', 'execute:=true'])
 
     def test_plan_keeps_execution_disabled(self):
         args = self.route('plan', '0.4', '0.1', '0.35')

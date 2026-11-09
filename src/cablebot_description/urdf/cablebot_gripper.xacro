@@ -1,0 +1,79 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <!-- Cablebot custom gripper: CAD housing visual + conservative collision boxes + TCP.
+       All numbers come from config/gripper.yaml (CAD-derived or MEASURE placeholders).
+       Collision geometry belongs to the robot model, so MoveIt checks it against the
+       arm, table, safety boxes and PC on every plan. -->
+  <xacro:macro name="cablebot_gripper" params="parent:=tool0 config">
+    <xacro:property name="g" value="${xacro.load_yaml(config)}"/>
+    <xacro:property name="m" value="${g['mount']}"/>
+    <xacro:property name="hc" value="${g['housing_collision']}"/>
+    <xacro:property name="jc" value="${g['jaws_collision']}"/>
+    <xacro:property name="tcp" value="${g['tcp']}"/>
+
+    <!-- gripper_base_link coincides with tool0 rotated by the measured clocking (yaw). -->
+    <joint name="gripper_mount_joint" type="fixed">
+      <parent link="${parent}"/><child link="gripper_base_link"/>
+      <origin xyz="0 0 0" rpy="0 0 ${m['yaw']}"/>
+    </joint>
+    <link name="gripper_base_link">
+      <visual>
+        <origin xyz="${' '.join(map(str, m['xyz']))}" rpy="${' '.join(map(str, m['rpy']))}"/>
+        <geometry><mesh filename="package://cablebot_description/meshes/gripper/end_effector_housing.stl" scale="0.001 0.001 0.001"/></geometry>
+        <material name="gripper_housing_grey"><color rgba="0.25 0.27 0.30 1.0"/></material>
+      </visual>
+      <collision>
+        <origin xyz="${' '.join(map(str, hc['xyz']))}"/>
+        <geometry><box size="${' '.join(map(str, hc['size']))}"/></geometry>
+      </collision>
+      <inertial>
+        <origin xyz="${' '.join(map(str, g['centre_of_mass']))}"/>
+        <mass value="${g['mass']}"/>
+        <inertia ixx="1e-4" iyy="1e-4" izz="1e-4" ixy="0" ixz="0" iyz="0"/>
+      </inertial>
+    </link>
+
+    <!-- Gripper body (servo box) between the mount and the fingers, if configured. -->
+    <xacro:if value="${'body_collision' in g}">
+      <xacro:property name="bc" value="${g['body_collision']}"/>
+      <joint name="gripper_body_joint" type="fixed">
+        <parent link="gripper_base_link"/><child link="gripper_body_link"/>
+        <origin xyz="0 0 0"/>
+      </joint>
+      <link name="gripper_body_link">
+        <visual>
+          <origin xyz="${' '.join(map(str, bc['xyz']))}"/>
+          <geometry><box size="${' '.join(map(str, bc['size']))}"/></geometry>
+          <material name="gripper_body_white"><color rgba="0.92 0.92 0.90 0.6"/></material>
+        </visual>
+        <collision>
+          <origin xyz="${' '.join(map(str, bc['xyz']))}"/>
+          <geometry><box size="${' '.join(map(str, bc['size']))}"/></geometry>
+        </collision>
+      </link>
+    </xacro:if>
+
+    <!-- Jaw/finger envelope: separate link so RViz shows it and SRDF can name it. -->
+    <joint name="gripper_jaws_joint" type="fixed">
+      <parent link="gripper_base_link"/><child link="gripper_jaws_link"/>
+      <origin xyz="0 0 0"/>
+    </joint>
+    <link name="gripper_jaws_link">
+      <visual>
+        <origin xyz="${' '.join(map(str, jc['xyz']))}"/>
+        <geometry><box size="${' '.join(map(str, jc['size']))}"/></geometry>
+        <material name="gripper_jaw_envelope"><color rgba="1.0 0.55 0.0 0.35"/></material>
+      </visual>
+      <collision>
+        <origin xyz="${' '.join(map(str, jc['xyz']))}"/>
+        <geometry><box size="${' '.join(map(str, jc['size']))}"/></geometry>
+      </collision>
+    </link>
+
+    <joint name="gripper_tcp_joint" type="fixed">
+      <parent link="gripper_base_link"/><child link="gripper_tcp"/>
+      <origin xyz="${' '.join(map(str, tcp['xyz']))}" rpy="${' '.join(map(str, tcp['rpy']))}"/>
+    </joint>
+    <link name="gripper_tcp"/>
+  </xacro:macro>
+</robot>

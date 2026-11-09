@@ -17,3 +17,11 @@ recordings/
 *.db3-wal
 *.mcap
 rosbag2_*/
+build/
+install/
+log/
+__pycache__/
+build/
+install/
+log/
+__pycache__/
