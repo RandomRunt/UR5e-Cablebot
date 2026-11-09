@@ -8,7 +8,10 @@ from rclpy.qos import qos_profile_sensor_data
 from cv_bridge import CvBridge
 from sensor_msgs.msg import Image, CameraInfo
 from cablebot_interfaces.msg import ConnectorDetection, PortDetection
-from .connector_detector import detect_connector, detect_black_object
+from .connector_detector import detect_connector, detect_black_object, run_yolo
+from .port_detector import detect_ports
+import threading # to fix the LAGGGG
+
 from .black_detection import draw_roi
 
 class CablePoseEstimator(Node):
@@ -35,13 +38,44 @@ class CablePoseEstimator(Node):
         self.pub = self.create_publisher(ConnectorDetection, '/cable_pose', 10)
         self.port_pub = self.create_publisher(PortDetection, '/port_pose', 10)
         self.debug = self.create_publisher(Image, '/depth/debug_image', 10)
-        if self.get_parameter('enable_port_detection').value:
-            raise RuntimeError('Port detector is not implemented; leave enable_port_detection=false')
+        # if self.get_parameter('enable_port_detection').value:
+        #     raise RuntimeError('Port detector is not implemented; leave enable_port_detection=false')
+
+        # Latest-frame processing to avoid backlog/lag
+        self._frame_lock = threading.Lock()
+        self._latest_frames = None
+        self._stop_worker = threading.Event()
+
+        self._worker_thread = threading.Thread(
+            target=self._processing_loop,
+            daemon=True,
+        )
+        self._worker_thread.start()
 
     def on_info(self, msg):
         self.info = msg
 
     def on_frames(self, rgb, depth):
+        """Store only the newest synchronized frame pair."""
+        with self._frame_lock:
+            self._latest_frames = (rgb, depth)
+
+
+    def _processing_loop(self):
+        """Process the newest available frame pair."""
+        while not self._stop_worker.is_set():
+            with self._frame_lock:
+                frames = self._latest_frames
+                self._latest_frames = None
+
+            if frames is None:
+                self._stop_worker.wait(0.005)
+                continue
+
+            rgb, depth = frames
+            self.process_frames(rgb, depth)
+
+    def process_frames(self, rgb, depth):
         if self.info is None:
             return
         image = self.bridge.imgmsg_to_cv2(rgb, 'bgr8')
@@ -55,6 +89,13 @@ class CablePoseEstimator(Node):
             return
         k = self.info.k
         mode = self.get_parameter('detection_mode').value
+
+        yolo_result = None
+        if mode != 'black' or self.get_parameter('enable_port_detection').value:
+            yolo_result = run_yolo(image)
+
+
+
         if mode == 'black':
             roi = [0.0, 0.0, 1.0, 1.0]
             found = detect_black_object(image, values, (k[0],k[4],k[2],k[5]), roi,
@@ -62,8 +103,8 @@ class CablePoseEstimator(Node):
                                         self.get_parameter('min_area').value, cable_only=True)
             draw_roi(image, roi, 'full image: cable shape (type unknown)')
         else:
-            found = detect_connector(image, values, (k[0],k[4],k[2],k[5]))
-        if found and self.get_parameter('min_depth').value <= found['xyz'][2] <= self.get_parameter('max_depth').value:
+            found = detect_connector(image, values, (k[0],k[4],k[2],k[5]), yolo_result=yolo_result)
+        if found and 0.0 <= found['xyz'][2] <= self.get_parameter('max_depth').value:
             out = ConnectorDetection()
             out.header = rgb.header
             out.connector_id = 'cable_1'
@@ -74,10 +115,105 @@ class CablePoseEstimator(Node):
                 pose.position.x, pose.position.y, pose.position.z = found['xyz']
                 pose.orientation.w = 1.0
             self.pub.publish(out)
-            cv2.circle(image, found['pixel'], 8, (0,255,0), 2)
-            cv2.putText(image, found['kind'], found['pixel'], cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0,255,0), 2)
+            # cv2.circle(image, found['pixel'], 8, (0,255,0), 2)
+            # cv2.putText(image, found['kind'], found['pixel'], cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0,255,0), 2)
+            x1, y1, x2, y2 = found['bbox']
+            cv2.rectangle(
+                image,
+                (x1, y1),
+                (x2, y2),
+                (0, 255, 0),
+                3,
+            )
+
+            cv2.circle(
+                image,
+                found['pixel'],
+                7,
+                (0, 255, 255),
+                -1,
+            )
+
+            cv2.putText(
+                image,
+                f"{found['yolo_class']} {found['confidence']:.2f}",
+                (x1, max(20, y1 - 8)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.5,
+                (0, 255, 0),
+                2,
+            )
+
+        if self.get_parameter('enable_port_detection').value:
+            ports = detect_ports(
+                image,
+                values,
+                (k[0], k[4], k[2], k[5]),
+                yolo_result=yolo_result,
+            )
+
+            for i, port in enumerate(ports):
+                if not (
+                    0.0 <= port['xyz'][2]
+                    <= self.get_parameter('max_depth').value
+                ):
+                    continue
+
+                out = PortDetection()
+                out.header = rgb.header
+
+                out.port_id = f"port_{i + 1}"
+                out.connector_type = port['kind']
+                out.confidence = float(port['confidence'])
+
+                out.pose.position.x = port['xyz'][0]
+                out.pose.position.y = port['xyz'][1]
+                out.pose.position.z = port['xyz'][2]
+                out.pose.orientation.w = 1.0
+
+                self.port_pub.publish(out)
+
+                x1, y1, x2, y2 = port['bbox']
+
+                cv2.rectangle(
+                    image,
+                    (x1, y1),
+                    (x2, y2),
+                    (255, 0, 255),
+                    3,
+                )
+
+                cv2.circle(
+                    image,
+                    port['pixel'],
+                    # 6,
+                    10,
+                    (0, 255, 255),
+                    -1,
+                )
+
+                cv2.putText(
+                    image,
+                    f"{port['yolo_class']} {port['confidence']:.2f}",
+                    (x1, max(20, y1 - 8)),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.5,
+                    (255, 0, 255),
+                    2,
+                )
+
+
+
         debug = self.bridge.cv2_to_imgmsg(image, 'bgr8'); debug.header = rgb.header
         self.debug.publish(debug)
+
+    def destroy_node(self):
+        self._stop_worker.set()
+
+        if self._worker_thread.is_alive():
+            self._worker_thread.join(timeout=1.0)
+
+        super().destroy_node()
 
 def main(args=None):
     rclpy.init(args=args)

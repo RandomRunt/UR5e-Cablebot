@@ -17,3 +17,9 @@ recordings/
 *.db3-wal
 *.mcap
 rosbag2_*/
+
+# Local YOLO training artifacts
+/dataset/
+/runs/
+/recordings/
+/yolo26n.pt
