@@ -27,13 +27,17 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger, SetBool
 from tf2_ros import Buffer, TransformListener
 from cablebot_interfaces.action import ExecuteTask
-from cablebot_interfaces.msg import BoxDetection, ConnectorDetection, PortDetection
+from cablebot_interfaces.msg import BoxDetection, ConnectorDetection, GripperTelemetry, PortDetection
 from cablebot_interfaces.srv import GripperControl, MoveToNamed, MoveToPose
 from moveit_msgs.msg import CollisionObject, PlanningScene
 from moveit_msgs.srv import ApplyPlanningScene
 from shape_msgs.msg import SolidPrimitive
 from .geometry import make_pose, pick_tool_q, plug_tip_yaw, port_tcp_pose, q_multiply, q_normalise, q_rotate
 from .sequence import STEPS, Sequence
+
+# FSR mode needs healthy telemetry while commanding or carrying the plug.
+GRIPPER_STAGES = ('open_gripper', 'approach', 'close_gripper', 'lift', 'move_fixture',
+                  'observe_ports', 'move_insert', 'pre_insert', 'insert', 'release')
 
 class MissionController(Node):
     def __init__(self):
@@ -49,7 +53,8 @@ class MissionController(Node):
                         waypoint_height=0.18,       # m, TCP above the cable before the close-up
                         port_view_height=0.32,      # m, camera above the box top for the port check
                         port_source='detection',    # or 'urdf' (fixed frames, port_frame_*)
-                        gripper_interface='action', # or 'control' (/gripper/control OPEN/CLOSE)
+                        gripper_interface='action', # or 'control' (FSR OPEN/CLOSE service)
+                        gripper_telemetry_timeout=1.0,
                         update_planning_scene=True,
                         tool_quaternion=[1.0, 0.0, 0.0, 0.0],
                         pickup_orientation_calibrated=False,
@@ -68,6 +73,11 @@ class MissionController(Node):
                         insertion_velocity_scale=0.01)  # slow, position-only insertion
         for key, value in defaults.items():
             self.declare_parameter(key, value)
+        if self.param('gripper_interface') not in ('action', 'control'):
+            raise ValueError('gripper_interface must be action or control')
+        timeout = self.param('gripper_telemetry_timeout')
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError('gripper_telemetry_timeout must be finite and positive')
         self.group = ReentrantCallbackGroup()
         self.sequence = Sequence()
         self.lock = threading.Lock()
@@ -82,6 +92,8 @@ class MissionController(Node):
         self.depth_after_ns = 0
         self.active_grip = None
         self.stop_future = None
+        self.gripper_stop_future = None
+        self.gripper_sample = None
         self.status_pub = self.create_publisher(String, '/task_status', 10)
         self.create_subscription(ConnectorDetection, '/cable_pose', self.connectors.append, 20,
                                  callback_group=self.group)
@@ -91,6 +103,10 @@ class MissionController(Node):
                                  callback_group=self.group)
         self.scene = self.create_client(ApplyPlanningScene, '/apply_planning_scene', callback_group=self.group)
         self.gripper_control = self.create_client(GripperControl, '/gripper/control', callback_group=self.group)
+        self.gripper_stop = self.create_client(Trigger, '/gripper/stop', callback_group=self.group)
+        self.gripper_rearm = self.create_client(Trigger, '/gripper/rearm', callback_group=self.group)
+        self.create_subscription(GripperTelemetry, '/gripper/telemetry', self.on_gripper_telemetry,
+                                 10, callback_group=self.group)
         self.move = self.create_client(MoveToPose, '/motion/move', callback_group=self.group)
         self.stop = self.create_client(Trigger, '/motion/stop', callback_group=self.group)
         self.rearm = self.create_client(Trigger, '/motion/rearm', callback_group=self.group)
@@ -119,25 +135,46 @@ class MissionController(Node):
             next=self.sequence.next_step, failed=self.sequence.failed,
             busy=self.lock.locked(), stopped=self.cancel.is_set()))))
 
-    def wait(self, future, timeout):
+    def on_gripper_telemetry(self, msg):
+        self.gripper_sample = (time.monotonic(), msg)
+
+    def check_gripper(self):
+        sample = self.gripper_sample
+        if sample is None or time.monotonic() - sample[0] > self.param('gripper_telemetry_timeout'):
+            raise RuntimeError('FSR gripper telemetry missing/stale')
+        msg = sample[1]
+        if not msg.sensor_mode_selected or not msg.fsr_enabled or not msg.valid or msg.fault:
+            raise RuntimeError('FSR gripper fault, invalid sensor or wrong sensor mode: ' + msg.detail)
+
+    def monitor_gripper(self):
+        if self.param('gripper_interface') == 'control' and self.sequence.next_step in GRIPPER_STAGES:
+            self.check_gripper()
+
+    def wait(self, future, timeout, monitor_gripper=True):
         end = time.monotonic() + timeout
         while rclpy.ok() and not future.done():
             if self.cancel.is_set():
                 raise RuntimeError('Stopped; reset and inspect physical state before retry')
+            if monitor_gripper:
+                self.monitor_gripper()
             if time.monotonic() > end:
                 raise RuntimeError('Operation timed out; outcome is unknown')
             time.sleep(0.02)
         if not future.done():
             raise RuntimeError('ROS shutdown')
+        if self.cancel.is_set():
+            raise RuntimeError('Stopped; reset and inspect physical state before retry')
+        if monitor_gripper:
+            self.monitor_gripper()
         result = future.result()
         if result is None:
             raise RuntimeError('Endpoint returned no result')
         return result
 
-    def call(self, client, request):
+    def call(self, client, request, monitor_gripper=True):
         if not client.wait_for_service(timeout_sec=2.0):
             raise RuntimeError(f'Service unavailable: {client.srv_name}')
-        result = self.wait(client.call_async(request), self.param('operation_timeout'))
+        result = self.wait(client.call_async(request), self.param('operation_timeout'), monitor_gripper)
         if not result.success:
             raise RuntimeError(result.reason if hasattr(result, 'reason') else result.message)
         return result
@@ -161,6 +198,7 @@ class MissionController(Node):
         limit = float(self.param('cable_match_distance'))
         end = time.monotonic() + self.param('observation_timeout')
         while time.monotonic() < end and not self.cancel.is_set():
+            self.monitor_gripper()
             messages = [m for m in list(source) if self.fresh(m, after_ns) and (accept is None or accept(m))]
             if messages:
                 distance = lambda m: math.dist(position_of(m)[:2], reference)
@@ -309,9 +347,13 @@ class MissionController(Node):
 
     def grip(self, width, require_object=False):
         if self.param('gripper_interface') == 'control':
-            # Teensy OPEN/CLOSE: completion only, no measured width or object contact.
+            self.check_gripper()
             command = 'CLOSE' if require_object else 'OPEN'
-            self.call(self.gripper_control, GripperControl.Request(command=command))
+            result = self.call(self.gripper_control, GripperControl.Request(command=command))
+            if require_object:
+                if not (result.contact_checked and result.force_contact_detected):
+                    raise RuntimeError('CLOSE completed without required FSR contact; payload not attached')
+                self.get_logger().warning('FSR jaw contact observed; cable retention is not measured')
             return
         if not self.gripper.wait_for_server(timeout_sec=2.0):
             raise RuntimeError('Gripper action unavailable')
@@ -406,6 +448,7 @@ class MissionController(Node):
         stage = self.sequence.next_step
         if self.sequence.failed or self.cancel.is_set():
             raise RuntimeError('Mission stopped/failed; inspect state, then reset')
+        self.monitor_gripper()
         if stage == 'complete':
             if self.param('repeat'):
                 self.sequence.restart()
@@ -509,6 +552,8 @@ class MissionController(Node):
             self.move_to(staging, cartesian=True)
         elif stage == 'return_home':
             self.call(self.named, MoveToNamed.Request(name='home', execute=True))
+        if self.cancel.is_set():
+            raise RuntimeError('Stopped; reset and inspect physical state before retry')
         self.sequence.advance()
         self.publish_status()
         return f'{stage} succeeded; next={self.sequence.next_step}'
@@ -518,6 +563,8 @@ class MissionController(Node):
             return
         if self.stop.service_is_ready():
             self.stop_future = self.stop.call_async(Trigger.Request())
+        if self.param('gripper_interface') == 'control' and self.gripper_stop.service_is_ready():
+            self.gripper_stop_future = self.gripper_stop.call_async(Trigger.Request())
         if self.active_grip is not None:
             self.active_grip.cancel_goal_async()
 
@@ -545,14 +592,30 @@ class MissionController(Node):
         try:
             self.cancel.clear()
             if self.stop_future is not None:
-                self.wait(self.stop_future, self.param('operation_timeout'))
+                self.wait(self.stop_future, self.param('operation_timeout'), monitor_gripper=False)
                 self.stop_future = None
+            if self.gripper_stop_future is not None:
+                stopped = self.wait(self.gripper_stop_future, self.param('operation_timeout'), monitor_gripper=False)
+                if not stopped.success:
+                    raise RuntimeError(stopped.message)
+                self.gripper_stop_future = None
+            if self.param('gripper_interface') == 'control':
+                self.call(self.gripper_rearm, Trigger.Request(), monitor_gripper=False)
+                rearmed = time.monotonic()
+                end = rearmed + self.param('gripper_telemetry_timeout')
+                while rclpy.ok() and not self.cancel.is_set() and time.monotonic() < end:
+                    if self.gripper_sample is not None and self.gripper_sample[0] > rearmed:
+                        self.check_gripper()
+                        break
+                    time.sleep(0.02)
+                else:
+                    raise RuntimeError('No fresh FSR telemetry after gripper REARM')
             if self.rearm.service_is_ready():
-                self.call(self.rearm, Trigger.Request())
+                self.call(self.rearm, Trigger.Request(), monitor_gripper=False)
             self.sequence = Sequence()
             self.cable_scan = self.box = self.port = self.grasp = self.seated = self.connector_type = None
             response.success = True
-            response.message = 'Sequence reset; motion latch rearmed; robot/grip/payload state unchanged'
+            response.message = 'Sequence reset; stop latches rearmed; robot/grip/payload state unchanged'
         except Exception as ex:
             self.cancel.set()
             response.message = str(ex)

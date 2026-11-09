@@ -37,6 +37,12 @@ class BringupConfigTest(unittest.TestCase):
         self.assertEqual(settings['execute'], 'false')
         self.assertEqual(settings['gripper_mode'], 'disabled')
         self.assertEqual(settings['pickup_config'], str(path))
+        config = yaml.safe_load(path.read_text())
+        gripper = config['gripper_controller']['ros__parameters']
+        self.assertFalse(gripper['command_enabled'])
+        self.assertTrue(gripper['use_fsr'])
+        self.assertTrue(gripper['require_force_contact'])
+        self.assertEqual(config['mission_controller']['ros__parameters']['gripper_interface'], 'action')
         # Exercise the actual ROS parameter-file parser, including the bringup block.
         from rclpy.context import Context
         ros_context = Context()

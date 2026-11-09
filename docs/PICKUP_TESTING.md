@@ -346,11 +346,11 @@ scripts/cablebot.sh run
 To stop/reset:
 
 ```bash
-scripts/cablebot.sh stop   # request motion stop and active gripper cancellation
+scripts/cablebot.sh stop   # request motion stop and gripper stop/cancellation
 scripts/cablebot.sh reset  # reset sequence only, after the active call finishes
 ```
 
-Stop is a software request, not confirmation of a physical stop. Reset waits for the stop-request acknowledgement and rearms the motion stop latch, if available. It does not move the arm, open the jaws or remove an attached collision object. Inspect actual state before restarting. After physically placing/releasing the cable, remove its held proxy explicitly (and update the world scene as needed):
+Stop is a software request, not confirmation of a physical stop. Reset waits for stop-service replies and rearms the motion stop latch, if available; FSR control mode also rearms the gripper and requires new healthy telemetry. It does not move the arm, open the jaws or remove an attached collision object. Inspect actual state before restarting. After physically placing/releasing the cable, remove its held proxy explicitly (and update the world scene as needed):
 
 ```bash
 source scripts/env.sh
@@ -435,33 +435,82 @@ ros2 topic echo /gripper_state
 
 Do not run this extra gripper server alongside the full mock launch, which already supplies one.
 
-### Teensy 4.1 USB serial
+### Teensy 4.1 USB serial with FSR
 
-The current reference hardware is Teensy 4.1, pin-6 SunFounder 20 kg servo, and an INA219 on pins 18/19 with 3.3 V logic and an external servo PSU. The [gripper bench guide](../firmware/teensy_gripper/README.md) documents wiring, firmware setup, high-level OPEN/CLOSE/HOME/STOP commands and continuous `/gripper/telemetry` readings. Your own Arduino code can implement the same JSON contract. The reference sketch defaults to actuation disabled until pulse positions, shunt scaling and electrical limits are verified.
+The integrated end-effector implementation uses a pin-6 servo and a bare FSR on
+A0 (pin 14), with a 3.3 V / FSR / 10 kΩ divider. INA219 wiring, telemetry and
+current cutoffs are retired. Follow the [gripper bench guide](../firmware/teensy_gripper/README.md)
+for wiring, nominal angle/pulse mapping and measured contact-threshold setup.
+Firmware actuation remains disabled in staging (`ACTUATION_ENABLED=false`),
+startup HOME is disabled, and the contact threshold is unset. Measure the safe
+servo travel, enable actuation for bench trials, then calibrate and enable
+`FORCE_CONTACT_ENABLED` before using FSR CLOSE in the mission.
 
-The legacy MOVE protocol below still requires measured jaw position and grip evidence; this servo/INA219 reference explicitly refuses it. High-level commands do not satisfy the mission's grip contract. Physical operation and Teensy compilation remain unverified.
+Start with passive acquisition (no ROS serial owner running):
 
-Protocol: newline-delimited JSON, USB Serial, default 115200 baud:
-
-```json
-{"cmd":"MOVE","id":1,"width":0.04,"effort":10.0}
-{"id":1,"ok":true,"width":0.04,"object":false}
-{"cmd":"MOVE","id":2,"width":0.0,"effort":10.0}
-{"id":2,"ok":true,"width":0.015,"object":true}
-{"cmd":"STOP","id":2}
+```bash
+/usr/bin/python3 firmware/test_gripper.py sensor --seconds 15 --csv /tmp/fsr-trial.csv
 ```
 
-`width` is measured jaw separation in metres. `effort` needs a defined/calibrated hardware interpretation. `object=true` must mean measured retained-object contact, not simply an acknowledgement or motor stall. Errors return `{"id":N,"ok":false,"error":"reason"}`. Include matching request IDs; the host ignores unrelated lines, enforces a timeout, and requests STOP on failure/cancellation. Firmware must enforce its own limits, stop handling and timeout.
+The tool also supports explicit `servo` and `both` trials; those require
+`--rearm --command` and a safe measured `--angle-deg`. It sends STOP on exit.
+No measured jaw width or calibrated force is available. Contact at the jaw is
+not proof that the cable remains held, especially after PWM is detached.
 
-After implementing and validating those details:
+After bench calibration and flashing matching firmware, start the serial host:
 
 ```bash
 scripts/cablebot.sh gripper-serial \
-  -p serial_device:=/dev/ttyACM0 -p baud_rate:=115200 -p max_width:=0.05
-scripts/cablebot.sh grip 0.04 10.0
+  -p serial_device:=/dev/ttyACM0 -p use_fsr:=true \
+  -p command_enabled:=true -p require_force_contact:=true
+# In another sourced terminal, inspect telemetry before rearming:
+scripts/cablebot.sh gripper-telemetry
+scripts/cablebot.sh gripper-rearm
+scripts/cablebot.sh gripper-open
+scripts/cablebot.sh gripper-close
+scripts/cablebot.sh gripper-stop
 ```
 
-No serial port is opened in `disabled` or `mock` mode. The disabled mode is the node's default.
+The host selects FSR mode without arming. REARM is explicit. `use_fsr` is
+read-only until restart; `use_fsr:=false` permits bench-only open-loop operation
+with `require_force_contact:=false`. FSR mission mode rejects open-loop telemetry.
+Old INA219 firmware and old `use_ina219` / `require_current_contact` settings are
+incompatible. Rebuild interfaces and all consumers after updating.
+
+For integrated pickup, merge these sections into your local central YAML:
+
+```yaml
+bringup:
+  ros__parameters:
+    gripper_mode: serial
+    gripper_serial: /dev/ttyACM0
+mission_controller:
+  ros__parameters:
+    gripper_interface: control
+    gripper_telemetry_timeout: 1.0
+gripper_controller:
+  ros__parameters:
+    command_enabled: true
+    use_fsr: true
+    require_force_contact: true
+    open_angle_deg: 180.0  # nominal example; replace with measured safe angles
+    close_angle_deg: 0.0
+```
+
+This selects the FSR gripper without enabling robot execution or asserting
+calibration, payload or scene readiness. Keep the existing motion gates and
+validate those separately. Inspect telemetry and rearm before the first gripper
+stage. `/mission/reset` also waits for pending stop-service replies, rearms the
+FSR gripper and waits for new healthy telemetry before clearing the sequence.
+Stop, cancellation, timeouts and failed contact request both motion STOP and
+gripper STOP. A failed CLOSE never attaches the payload or advances to lift.
+Telemetry loss/fault during a gripper-dependent stage stops the mission; this is
+sensor-health monitoring, not continuous cable-retention monitoring.
+
+The default `gripper_interface: action` keeps existing mock and measured-width
+backends working. The FSR firmware deliberately rejects their `MOVE` command:
+servo angles and FSR readings cannot manufacture measured-width action feedback.
+No serial port is opened in `disabled` or `mock` mode.
 
 ## 6. Path planning by itself
 
@@ -536,7 +585,7 @@ ros2 run cablebot_mission mission_controller --ros-args \
   -p open_width:=0.04 -p closed_width:=0.0
 ```
 
-Run `scripts/cablebot.sh next` once per stage. Inspect each pose and outcome. The close stage requires successful action completion with measured object contact (`stalled=true` under this project's protocol) and a successful collision-scene attachment. On any failure the mission requests stop and needs an explicit reset. Once the sequence is repeatable, use `scripts/cablebot.sh run` for the remaining stages.
+Run `scripts/cablebot.sh next` once per stage. Inspect each pose and outcome. In action mode, the close stage requires successful action completion with measured object contact (`stalled=true` under this project's protocol). In FSR control mode, it requires a successful completed CLOSE with `contact_checked=true` and `force_contact_detected=true`, plus healthy FSR telemetry. Both modes require successful collision-scene attachment before lift; FSR contact does not establish retained grip. On any failure the mission requests stop and needs an explicit reset. Once the sequence is repeatable, use `scripts/cablebot.sh run` for the remaining stages.
 
 The mission freezes the accepted box, port and grasp poses for the current trial. Keep the table, cable and fixture stationary between manually stepped stages; reset/re-observe if they move. Current transfer monitoring checks command results and initial grip evidence; continuous grip-loss/tension monitoring is a later addition.
 
@@ -571,10 +620,12 @@ source scripts/env.sh
 /usr/bin/python3 tests/test_mock_mission.py
 /usr/bin/python3 tests/test_gripper_serial.py
 /usr/bin/python3 tests/test_gripper_transport.py
+/usr/bin/python3 tests/test_gripper_calibration.py # passive/servo/combined PTY bench tests
+/usr/bin/python3 tests/test_fsr_mission.py # run separately: FSR PTY + mock motion, DDS domain 89
 /usr/bin/python3 tests/test_gripper_firmware_policy.py  # native policy, not Teensy compilation
 ```
 
-Unit tests cover stage progression, marker localisation, table projection, RGB-D classification/deprojection, invalid depth and ambiguity. The ROS integration test starts mock nodes only in ROS domain 87, checks all fourteen manual stages, a full action run, independent gripper control, injected motion failure, cancellation and missing observations. It shuts down its processes afterwards. The serial test uses a pseudo-terminal in ROS domain 88 to verify matching request IDs, open/close feedback and timeout/STOP behaviour without a Teensy. These tests do not validate physical calibration, actual MoveIt paths or Teensy firmware.
+Unit tests cover stage progression, marker localisation, table projection, RGB-D classification/deprojection, invalid depth and ambiguity. The ROS integration test starts mock nodes only in ROS domain 87, checks all sixteen manual stages, a full action run, independent gripper control, injected motion failure, cancellation and missing observations. It shuts down its processes afterwards. The serial test uses a pseudo-terminal in ROS domain 88 to verify matching request IDs, open/close feedback and timeout/STOP behaviour without a Teensy. The FSR mission test uses a PTY gripper plus synthetic observations/motion to check all sixteen stages, missing/unchecked contact, stale telemetry, stop/cancel during CLOSE and reset/rearm. These tests do not validate physical calibration, actual MoveIt paths or Teensy firmware.
 
 ## 10. Camera/perception data collection with rosbag
 
@@ -631,7 +682,7 @@ missing; keep camera bringup running in a separate terminal with the same
 best-effort, volatile QoS to accept sensor-data publishers.
 
 The recorder selects camera RGB/depth/camera-info, the debug image, cable, box and port
-detections, markers, mission status, gripper state/electrical telemetry (if a gripper is running), TF and ROS logs. Missing
+detections, markers, mission status, gripper state/FSR telemetry (if a gripper is running), TF and ROS logs. Missing
 topics remain missing: recorder startup alone is not confirmation of camera
 capture. It discovers publishers appearing later and requests transient-local
 `/tf_static` history. Keep the recording short initially (10–20 seconds), then

@@ -65,7 +65,8 @@ mission_controller:
     waypoint_height: 0.18         # m, TCP above the cable for the close-up; higher makes the upper arm reach the side wall
     port_view_height: 0.32        # m, camera above the box top for the port check
     port_source: detection        # detection or urdf (fixed frames below)
-    gripper_interface: action     # action (measured width) or control (Teensy OPEN/CLOSE)
+    gripper_interface: action     # action (mock/measured width) or control (FSR OPEN/CLOSE)
+    gripper_telemetry_timeout: 1.0 # s; control mode requires fresh, valid FSR telemetry
     start_home: true
     repeat: false                 # true: next cable after return_home until none seen
     port_frame_usb_a: port_usb_a
@@ -126,3 +127,7 @@ gripper_controller:
     timeout: 3.0
     command_enabled: false  # High-level OPEN/CLOSE/HOME bench service
     telemetry_timeout: 1.0
+    use_fsr: true           # restart host to change; no automatic open-loop fallback
+    open_angle_deg: 180.0   # nominal command coordinates; measure safe jaw travel
+    close_angle_deg: 0.0
+    require_force_contact: true # CLOSE requires calibrated firmware FSR contact detection
