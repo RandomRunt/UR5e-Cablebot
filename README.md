@@ -4,7 +4,7 @@ MTRN4231 Group A-3: use a UR5e and a double rack-and-pinion gripper to pick up a
 
 **Status:** staging contains a runnable Ubuntu 22.04 / ROS 2 Humble implementation with seven packages, a 16-stage D435 mission, MoveIt planning, FSR gripper control and an optional YOLO26 class-association backend. Fake-hardware, rendered-camera and serial PTY checks have passed; physical pickup/insertion and deployment calibration remain unverified. The broader design proposals below are not all implemented. See [current commands and testing](docs/PICKUP_TESTING.md).
 
-[System architecture](system_architecture.drawio.png) · [Editable diagram](system_architecture.drawio)
+[Script examples and quick starts](scripts/README.md) · [System architecture](system_architecture.drawio.png) · [Editable diagram](system_architecture.drawio)
 
 The diagram shows the current staging implementation. Edit the draw.io file, then run
 `/usr/bin/python3 generate_architecture.py` to refresh both PNGs with embedded editable XML;

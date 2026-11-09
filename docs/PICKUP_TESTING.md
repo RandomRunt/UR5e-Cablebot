@@ -1,5 +1,8 @@
 # Pickup and transfer: incremental testing
 
+For runnable `cablebot.sh` examples and terminal layouts, see the
+[scripts README](../scripts/README.md).
+
 > Gateway 2 motion planning, gripper/PC model, RViz and the real UR5e path test: see [MOTION_PLANNING.md](MOTION_PLANNING.md).
 
 The mission is driven by the eye-in-hand D435 only: it scans from home, picks the cable, stops above the port box, checks the ports, inserts and returns home (see [MOTION_PLANNING.md](MOTION_PLANNING.md) section 1b). The webcam was removed on 2026-11-04. The tests below build up to that step by step. Test on a stationary table.
