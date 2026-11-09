@@ -6,6 +6,10 @@ The mission is driven by the eye-in-hand D435 only: it scans from home, picks th
 
 See the [editable system diagram](../system_architecture.drawio) and
 [PNG preview](../system_architecture.drawio.png) for package/node and interface details.
+The diagram includes the FSR service mission path and the default mock/measured-width
+action path. To update it, edit `system_architecture.drawio`, then run
+`/usr/bin/python3 generate_architecture.py`; `--check` validates both PNG previews
+and their embedded editable XML. This does not test ROS nodes or hardware.
 
 There are three independent boundaries:
 

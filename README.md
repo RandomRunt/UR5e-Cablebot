@@ -2,9 +2,13 @@
 
 MTRN4231 Group A-3: use a UR5e and a double rack-and-pinion gripper to pick up a USB-C, USB-A or Ethernet connector, carry it to the correct side of a PC fixture, locate the matching port, and insert it.
 
-**Status:** this repository currently contains architecture diagrams and this implementation guide. The packages, configuration files and task helpers proposed below still need to be implemented. This is not a runnable robot application.
+**Status:** staging contains a runnable Ubuntu 22.04 / ROS 2 Humble implementation with seven packages, a 16-stage D435 mission, MoveIt planning and FSR gripper control. Fake-hardware, rendered-camera and serial PTY checks have passed; physical pickup/insertion and deployment calibration remain unverified. The broader design proposals below are not all implemented. See [current commands and testing](docs/PICKUP_TESTING.md).
 
 [System architecture](system_architecture.drawio.png) · [Editable diagram](system_architecture.drawio)
+
+The diagram shows the current staging implementation. Edit the draw.io file, then run
+`/usr/bin/python3 generate_architecture.py` to refresh both PNGs with embedded editable XML;
+`/usr/bin/python3 generate_architecture.py --check` validates their consistency.
 
 ## 1. Recommended approach
 

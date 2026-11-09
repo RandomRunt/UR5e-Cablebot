@@ -1,193 +1,182 @@
-"""Render ROS 2 package/node architecture with editable diagrams.net PNG metadata."""
+"""Render the editable draw.io source and embed it in both PNG previews.
+
+Ubuntu 22.04 / system Python 3.10, with python3-pil and fonts-dejavu-core.
+Edit system_architecture.drawio, then run this script. --check validates the
+existing previews without modifying them. No ROS nodes or hardware are started.
+This renderer supports the plain-text rectangles, circles and routed connectors
+used by this diagram; unsupported shapes fail rather than render incorrectly.
+"""
+import argparse
+from functools import lru_cache
+import math
 from pathlib import Path
 from urllib.parse import quote, unquote
-import math
 import xml.etree.ElementTree as ET
+
 from PIL import Image, ImageDraw, ImageFont, PngImagePlugin
 
-ROOT=Path(__file__).resolve().parent
-W,H,S=2600,2280,2
-COLORS={'panel':('#bdccd7','#6d889d'),'package':('#eee4f3','#a580b5'),
-        'node':('#dff0da','#89b976'),'interface':('#fff3b9','#cbb252'),
-        'existing':('#deedff','#80a9d4'),'hardware':('#fff4e5','#dfa145'),
-        'plain':('#ffffff','#536273')}
-mx=ET.Element('mxfile',host='app.diagrams.net',version='26.0.0')
-diagram=ET.SubElement(mx,'diagram',id='cablebot',name='System Architecture')
-model=ET.SubElement(diagram,'mxGraphModel',page='1',pageScale='1',pageWidth=str(W),pageHeight=str(H),grid='1',gridSize='10')
-root=ET.SubElement(model,'root')
-ET.SubElement(root,'mxCell',id='0')
-ET.SubElement(root,'mxCell',id='1',parent='0')
-shapes,edges,nodes=[],[],{}
+ROOT = Path(__file__).resolve().parent
+SOURCE = ROOT / 'system_architecture.drawio'
+PREVIEWS = (ROOT / 'system_architecture.drawio.png', ROOT / 'system_architecture.png')
+SCALE = 2
 
-def shape(id,x,y,w,h,label,kind='interface',size=22,ellipse=False,parent='1',top=False,border=True):
-    fill,stroke=COLORS[kind]
-    style=f'whiteSpace=wrap;html=0;fontFamily=Arial;fontSize={size};fontColor=#344354;fillColor={fill};strokeColor={stroke};strokeWidth=1.5;'
-    style+='ellipse;' if ellipse else 'rounded=1;arcSize=8;'
-    if top: style+='verticalAlign=top;spacingTop=16;'
-    if kind=='panel': style+='align=left;spacingLeft=20;'
-    if not border: style+='fillColor=none;strokeColor=none;'
-    c=ET.SubElement(root,'mxCell',id=id,value=label,style=style,vertex='1',parent=parent)
-    px,py=nodes[parent][:2] if parent in nodes else (0,0)
-    ET.SubElement(c,'mxGeometry',x=str(x-px),y=str(y-py),width=str(w),height=str(h),attrib={'as':'geometry'})
-    nodes[id]=(x,y,w,h)
-    shapes.append((id,x,y,w,h,label,kind,size,ellipse,top,border))
 
-def panel(id,x,y,w,h,title): shape(id,x,y,w,h,title,'panel',25,top=True)
-def package(id,x,y,name,node,existing=False,w=270):
-    shape(id,x,y,w,275,'PACKAGE\n'+name,'existing' if existing else 'package',21,top=True)
-    shape(id+'_node',x+(w-190)/2,y+75,190,190,'NODE\n'+node,'node',22,ellipse=True,parent=id)
-    return id+'_node'
-def port(id,x,y,w,label): shape(id,x,y,w,85,label,'interface',22)
-def anchor(id,side):
-    x,y,w,h=nodes[id]
-    return {'t':(x+w/2,y),'b':(x+w/2,y+h),'l':(x,y+h/2),'r':(x+w,y+h/2)}[side]
-def edge(a,b,sa='r',sb='l',via=(),dashed=False,both=False):
-    p=[anchor(a,sa),*via,anchor(b,sb)]
-    edges.append((p,dashed,both))
-    coords={'t':(.5,0),'b':(.5,1),'l':(0,.5),'r':(1,.5)}
-    sx,sy=coords[sa]; tx,ty=coords[sb]
-    style=f'edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;strokeColor=#566575;strokeWidth=1.5;endArrow=block;endFill=1;dashed={int(dashed)};exitX={sx};exitY={sy};entryX={tx};entryY={ty};'
-    if both: style+='startArrow=block;startFill=1;'
-    c=ET.SubElement(root,'mxCell',id=f'edge_{len(edges)}',style=style,edge='1',parent='1',source=a,target=b)
-    g=ET.SubElement(c,'mxGeometry',relative='1',attrib={'as':'geometry'})
-    if via:
-        ar=ET.SubElement(g,'Array',attrib={'as':'points'})
-        for x,y in via: ET.SubElement(ar,'mxPoint',x=str(x),y=str(y))
+def style(cell):
+    return dict(part.split('=', 1) for part in cell.get('style', '').split(';') if '=' in part)
 
-shape('title',25,15,1500,55,'UR5e CABLE MANIPULATION SYSTEM','plain',38,border=False)
-shape('subtitle',25,75,1500,45,'ROS 2  |  MoveIt 2  |  YOLOv26  |  USB-C, USB-A and Ethernet','plain',26,border=False)
-for i,(kind,label) in enumerate([('package','Package'),('node','Node'),('interface','Topic / service / action'),('existing','Existing package'),('hardware','Hardware')]):
-    if kind=='node':
-        shape('legend_node',650,135,45,45,'','node',21,ellipse=True)
-        shape('legend_node_label',700,135,120,45,'Node','plain',21,border=False)
-    else:
-        shape('legend_'+kind,35+i*500,135,460,45,label,kind,21)
-panel('perception_panel',25,210,1620,715,'PERCEPTION')
-panel('frames_panel',1680,210,895,715,'STATIC FRAMES & ROBOT TF')
-panel('mission_panel',25,960,2550,440,'INTERFACE, TASK CONTROL & VERIFICATION')
-panel('motion_panel',25,1435,2550,695,'MANIPULATION & HARDWARE CONTROL')
 
-shape('webcam',65,405,170,80,'Webcam','hardware')
-wc=package('webcam_pkg',285,275,'webcam_pkg','webcam',w=240)
-port('webcam_image',565,403,260,'TOPICS\n/webcam/image_raw\n/webcam/camera_info')
-pl=package('port_pkg',885,275,'port_perception_pkg','port_locator',w=290)
-port('port_pose',1250,403,310,'TOPIC\n/port_pose')
-shape('port_desc',865,555,330,48,'PC fixture + female port pose','plain',18,border=False)
-edge('webcam',wc,dashed=True)
-edge(wc,'webcam_image')
-edge('webcam_image',pl)
-edge(pl,'port_pose')
-shape('depth_cam',65,735,170,80,'RGB-D\ncamera','hardware')
-dc=package('depth_pkg',285,605,'depth_camera_pkg','depth_camera',w=240)
-port('depth_images',565,728,260,'TOPICS\n/rgb/image + /depth\n/camera_info')
-cp=package('cable_pkg',885,605,'cable_perception_pkg','cable_pose\nestimator',w=290)
-port('cable_pose',1250,733,310,'TOPIC\n/cable_pose')
-shape('cable_desc',860,879,350,30,'YOLOv26 + depth + pose estimation','plain',18,border=False)
-edge('depth_cam',dc,dashed=True)
-edge(dc,'depth_images')
-edge('depth_images',cp)
-edge(cp,'cable_pose')
+@lru_cache(None)
+def font(size, bold):
+    name = 'DejaVuSans-Bold.ttf' if bold else 'DejaVuSans.ttf'
+    return ImageFont.truetype('/usr/share/fonts/truetype/dejavu/' + name, size * SCALE)
 
-shape('frame_config',1720,275,270,95,'Configuration file\nPC and port transforms\nCamera / tool calibration','hardware',20)
-fr=package('frames_pkg',1720,425,'static_frames_pkg','static_frames',w=270)
-port('tfstatic',2050,550,260,'TOPIC\n/tf_static')
-shape('tf_consumers',2350,480,190,225,'NODES\nport_locator\ncable_pose\nestimator\nmanipulation\ncontroller','node',20)
-edge('frame_config',fr,'b','t')
-edge(fr,'tfstatic')
-edge('tfstatic','tf_consumers')
-shape('rsp',1720,785,270,80,'robot_state_publisher','existing',21)
-port('tf',2050,783,260,'TOPIC\n/tf')
-edge('rsp','tf')
-edge('tf','tf_consumers','r','b',via=[(2445,825)])
-shape('tf_note',2020,285,510,125,'Fixed PC / port frames: /tf_static\nRobot joints: /tf\nCamera on wrist: calibrated tool-to-camera TF','plain',20,border=False)
 
-ui=package('ui_pkg',65,1030,'ui_pkg','task_ui',w=230)
-port('execute_task',350,1158,240,'ACTION\n/execute_task')
-mission=package('mission_pkg',650,1030,'mission_pkg','mission\ncontroller',w=290)
-port('manipulate',1030,1158,280,'ACTION\n/manipulate_cable')
-manip=package('manip_pkg',1400,1030,'manipulation_pkg','manipulation\ncontroller',w=300)
-port('verify_service',1790,1158,280,'SERVICE\n/verify_connection')
-verify=package('verify_pkg',2160,1030,'verification_pkg','connection\nverifier',w=310)
-for a,b in [(ui,'execute_task'),('execute_task',mission),(mission,'manipulate'),('manipulate',manip),(manip,'verify_service'),('verify_service',verify)]: edge(a,b,both=True)
-edge('port_pose',manip,'b','t',via=[(1405,570),(1605,570),(1605,1010),(1550,1010)])
-edge('cable_pose',manip,'b','t',via=[(1405,890),(1575,890),(1575,1010),(1550,1010)])
-port('task_status',360,1300,230,'TOPIC\n/task_status')
-edge(mission,'task_status','b','r',via=[(795,1342)])
-edge('task_status',ui,'l','b',via=[(180,1342)])
-shape('verify_note',2110,1330,410,40,'Visual seating; optional electrical check','plain',18,border=False)
+def load():
+    xml = SOURCE.read_text(encoding='utf-8')
+    model = ET.fromstring(xml).find('.//mxGraphModel')
+    cells = model.findall('./root/mxCell')
+    ids = {c.get('id'): c for c in cells}
+    assert len(ids) == len(cells), 'Duplicate cell IDs'
+    page = (int(model.get('pageWidth')), int(model.get('pageHeight')))
+    bounds = {}
 
-shape('moveit',80,1650,250,100,'MoveIt 2\nmove_group','existing',26)
-port('trajectory',420,1658,280,'ACTION\n/follow_joint_trajectory')
-arm=package('ur_driver',785,1530,'UR driver + ros2_control','trajectory\ncontroller',existing=True,w=320)
-shape('robot',790,2000,310,85,'UR5e arm\nJoint encoders + TCP F/T','hardware',22)
-port('arm_feedback',790,1850,310,'TOPICS\n/joint_states\n/tcp_wrench')
-edge('moveit','trajectory',both=True)
-edge('trajectory',arm,both=True)
-edge(arm,'robot','b','t',via=[(1130,1795),(1130,1960),(945,1960)],dashed=True,both=True)
-edge(arm,'arm_feedback','b','t')
-port('gripper_action',1240,1658,280,'ACTION\n/gripper_command')
-grip=package('gripper_pkg',1630,1530,'gripper_control_pkg','gripper\ncontroller',w=310)
-shape('gripper_hw',1615,2000,340,85,'Double rack-and-pinion gripper\nMCU + motor driver + motor','hardware',21)
-shape('grip_sensor',2040,2000,450,85,'Proposed grasp feedback\nJaw position + current / force sensor','hardware',21)
-port('gripper_state',2050,1658,310,'TOPIC\n/gripper_state')
-edge('gripper_action',grip,both=True)
-edge(grip,'gripper_hw','b','t',dashed=True)
-edge('grip_sensor',grip,'t','b',via=[(2265,1950),(1820,1950),(1820,1830),(1785,1830)],dashed=True)
-edge(grip,'gripper_state')
-edge('gripper_state',verify,'t','b',via=[(2205,1470),(2315,1470)])
-edge('arm_feedback',verify,'r','b',via=[(2475,1892),(2475,1450),(2315,1450)])
-edge(manip,'moveit','b','t',via=[(1550,1418),(205,1418)])
-edge(manip,'gripper_action','b','t',via=[(1550,1490),(1380,1490)])
-shape('moveit_note',55,1810,650,110,'Motion planning and collision checking\nApproach, grasp, alignment, insertion / removal\nExecution feedback returns through the action','plain',21,border=False)
-shape('joint_tf_note',90,1990,610,85,'/joint_states also feeds robot_state_publisher\nTF topics are shared by perception and MoveIt 2','plain',20,border=False)
-shape('sequence',30,2150,2540,55,'TASK SEQUENCE: locate → estimate pose → approach and grasp → align → insert / remove → verify','plain',24,border=False)
-shape('retry',30,2205,2540,35,'Verified: complete   |   Failed: retreat, re-estimate pose and retry within a set limit','plain',21,border=False)
-shape('foot',30,2245,2540,30,'Solid arrows: ROS 2 interfaces / software calls   •   Dashed arrows: hardware communication   •   Interface and custom package names are proposed','plain',19,border=False)
+    def rectangle(cell):
+        key = cell.get('id')
+        if key in bounds:
+            return bounds[key]
+        g = cell.find('mxGeometry')
+        x, y = float(g.get('x', 0)), float(g.get('y', 0))
+        w, h = float(g.get('width')), float(g.get('height'))
+        parent = ids[cell.get('parent')]
+        if parent.get('vertex') == '1':
+            px, py, pw, ph = rectangle(parent)
+            assert x >= 0 and y >= 0 and x + w <= pw and y + h <= ph, key + ': outside parent'
+            x, y = x + px, y + py
+        assert x >= 0 and y >= 0 and x + w <= page[0] and y + h <= page[1], key + ': outside page'
+        bounds[key] = (x, y, w, h)
+        return bounds[key]
 
-image=Image.new('RGB',(W*S,H*S),'white')
-draw=ImageDraw.Draw(image)
-def font(size,bold=False): return ImageFont.truetype('C:/Windows/Fonts/arialbd.ttf' if bold else 'C:/Windows/Fonts/arial.ttf',size*S)
-def render_shape(item):
-    id,x,y,w,h,label,kind,size,ellipse,top,border=item
-    fill,stroke=COLORS[kind]
-    rect=(x*S,y*S,(x+w)*S,(y+h)*S)
-    if border:
-        if ellipse: draw.ellipse(rect,fill=fill,outline=stroke,width=2*S)
-        else: draw.rounded_rectangle(rect,radius=14*S,fill=fill,outline=stroke,width=2*S)
-    lines=label.split('\n'); gap=size+7
-    cy=y+23 if top else y+h/2-(len(lines)-1)*gap/2
-    for i,line in enumerate(lines):
-        f=font(size,i>0 if ellipse else i==0)
-        assert draw.textlength(line,font=f)<(w-12)*S,(id,line)
-        draw.text(((x+20 if kind=='panel' else x+w/2)*S,(cy+i*gap)*S),line,font=f,fill='#344354',anchor='lm' if kind=='panel' else 'mm')
-for item in shapes:
-    if item[6]=='panel' or item[9]: render_shape(item)
-def arrow(end,prev):
-    a=math.atan2(end[1]-prev[1],end[0]-prev[0])
-    tri=[end,(end[0]-12*math.cos(a-.42),end[1]-12*math.sin(a-.42)),(end[0]-12*math.cos(a+.42),end[1]-12*math.sin(a+.42))]
-    draw.polygon([(x*S,y*S) for x,y in tri],fill='#566575')
-for p,dashed,both in edges:
-    for a,b in zip(p,p[1:]):
-        length=math.dist(a,b)
-        if not length: continue
-        if dashed:
-            for t in range(0,int(length),15):
-                u=min(t+8,length)
-                coords=[((a[0]+(b[0]-a[0])*v/length)*S,(a[1]+(b[1]-a[1])*v/length)*S) for v in (t,u)]
-                draw.line(coords,fill='#566575',width=2*S)
-        else: draw.line([(x*S,y*S) for x,y in (a,b)],fill='#566575',width=2*S)
-    arrow(p[-1],p[-2])
-    if both: arrow(p[0],p[1])
-for item in shapes:
-    if item[6]!='panel' and not item[9]: render_shape(item)
-xml=ET.tostring(mx,encoding='unicode')
-(ROOT/'system_architecture.drawio').write_text(xml,encoding='utf-8')
-meta=PngImagePlugin.PngInfo(); meta.add_text('mxfile',quote(xml,safe=''))
-image.save(ROOT/'system_architecture.drawio.png',pnginfo=meta)
-image.resize((W,H),Image.Resampling.LANCZOS).save(ROOT/'system_architecture_preview.png')
-with Image.open(ROOT/'system_architecture.drawio.png') as check:
-    embedded=ET.fromstring(unquote(check.info['mxfile']))
-    assert embedded.tag=='mxfile'
-    assert len(embedded.findall('.//mxCell'))==len(root)
-    assert all(c.get('parent')!='1' for c in embedded.findall('.//mxCell') if c.get('id','').endswith('_node') and c.get('id')!='legend_node')
-print(f'Validated {W*S} x {H*S} PNG; {len(root)} editable cells; nodes nested inside their packages.')
+    for cell in cells:
+        if cell.get('parent'):
+            assert cell.get('parent') in ids, 'Missing parent: ' + cell.get('id')
+        if cell.get('vertex') == '1':
+            _, _, w, h = rectangle(cell)
+            shape = style(cell).get('shape', 'rectangle')
+            assert shape in ('rectangle', 'ellipse'), shape
+            if shape == 'ellipse':
+                assert w == h, cell.get('id') + ': node must be circular'
+        if cell.get('edge') == '1':
+            for key in ('source', 'target'):
+                assert cell.get(key) in ids, cell.get('id') + ': missing ' + key
+    return xml, cells, ids, bounds, page
+
+
+def render(cells, bounds, page):
+    image = Image.new('RGB', tuple(v * SCALE for v in page), 'white')
+    draw = ImageDraw.Draw(image)
+    text_blocks = []
+    for cell in cells:
+        if cell.get('vertex') != '1':
+            continue
+        s = style(cell)
+        x, y, w, h = bounds[cell.get('id')]
+        box = tuple(v * SCALE for v in (x, y, x + w, y + h))
+        fill = None if s.get('fillColor') == 'none' else s.get('fillColor', '#ffffff')
+        stroke = None if s.get('strokeColor') == 'none' else s.get('strokeColor', '#52677d')
+        width = max(1, round(float(s.get('strokeWidth', 2)) * SCALE))
+        if fill is None and stroke is None:
+            pass  # Plain text: Pillow otherwise outlines it with the default ink.
+        elif s.get('shape') == 'ellipse':
+            draw.ellipse(box, fill=fill, outline=stroke, width=width)
+        else:
+            draw.rounded_rectangle(box, radius=12 * SCALE, fill=fill, outline=stroke, width=width)
+        text_blocks.append((cell, s, x, y, w, h))
+
+    def arrow(end, previous, color):
+        angle = math.atan2(end[1] - previous[1], end[0] - previous[0])
+        points = [end] + [(end[0] - 13 * math.cos(angle + delta),
+                          end[1] - 13 * math.sin(angle + delta)) for delta in (-0.42, 0.42)]
+        draw.polygon([(x * SCALE, y * SCALE) for x, y in points], fill=color)
+
+    for cell in cells:
+        if cell.get('edge') != '1':
+            continue
+        s = style(cell)
+        sx, sy, sw, sh = bounds[cell.get('source')]
+        tx, ty, tw, th = bounds[cell.get('target')]
+        start = (sx + sw * float(s.get('exitX', 1)), sy + sh * float(s.get('exitY', 0.5)))
+        end = (tx + tw * float(s.get('entryX', 0)), ty + th * float(s.get('entryY', 0.5)))
+        points = [start] + [(float(p.get('x')), float(p.get('y')))
+                            for p in cell.findall('./mxGeometry/Array/mxPoint')] + [end]
+        points = [p for i, p in enumerate(points) if i == 0 or p != points[i - 1]]
+        color = s.get('strokeColor', '#52677d')
+        draw.line([(x * SCALE, y * SCALE) for x, y in points], fill=color,
+                  width=round(float(s.get('strokeWidth', 2)) * SCALE), joint='curve')
+        arrow(points[-1], points[-2], color)
+        if s.get('startArrow') == 'block':
+            arrow(points[0], points[1], color)
+
+    for cell, s, x, y, w, h in text_blocks:
+        value = cell.get('value', '')
+        if not value:
+            continue
+        size = int(s.get('fontSize', 20))
+        face = font(size, s.get('fontStyle') == '1')
+        padding = float(s.get('spacing', 12))
+        available = (w - 2 * padding) * SCALE
+        lines = []
+        for paragraph in value.split('\n'):
+            line = ''
+            for word in paragraph.split():
+                candidate = (line + ' ' + word).strip()
+                if draw.textlength(candidate, font=face) <= available:
+                    line = candidate
+                    continue
+                if line:
+                    lines.append(line)
+                line = word
+                assert draw.textlength(word, font=face) <= available, cell.get('id') + ': word too wide: ' + word
+            lines.append(line)
+        gap = (size + 5) * SCALE
+        height = len(lines) * gap
+        assert height <= (h - 2 * padding) * SCALE, cell.get('id') + ': text too tall'
+        if s.get('verticalAlign') == 'top':
+            top = (y + float(s.get('spacingTop', padding))) * SCALE
+        else:
+            top = (y + h / 2) * SCALE - height / 2
+        align = s.get('align', 'center')
+        for index, line in enumerate(lines):
+            px = (x + padding) * SCALE if align == 'left' else (x + w / 2) * SCALE
+            draw.text((px, top + index * gap + gap / 2), line, font=face,
+                      fill=s.get('fontColor', '#263648'), anchor='lm' if align == 'left' else 'mm')
+    return image
+
+
+def check_previews(xml, page):
+    for path in PREVIEWS:
+        with Image.open(path) as image:
+            assert image.size == tuple(v * SCALE for v in page), str(path) + ': wrong dimensions'
+            assert unquote(image.info.get('mxfile', '')) == xml, str(path) + ': stale editable XML'
+            assert ET.fromstring(unquote(image.info['mxfile'])).tag == 'mxfile'
+    assert PREVIEWS[0].read_bytes() == PREVIEWS[1].read_bytes(), 'Preview aliases differ'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check', action='store_true', help='Validate geometry and existing PNG previews')
+    args = parser.parse_args()
+    xml, cells, ids, bounds, page = load()
+    if not args.check:
+        image = render(cells, bounds, page)
+        metadata = PngImagePlugin.PngInfo()
+        metadata.add_text('mxfile', quote(xml, safe=''))
+        image.save(PREVIEWS[0], pnginfo=metadata)
+        PREVIEWS[1].write_bytes(PREVIEWS[0].read_bytes())
+    check_previews(xml, page)
+    print('Validated %d editable cells; %d circular nodes; matching %d x %d previews.' % (
+        len(cells), sum(style(c).get('shape') == 'ellipse' for c in cells),
+        page[0] * SCALE, page[1] * SCALE))
+
+
+if __name__ == '__main__':
+    main()
