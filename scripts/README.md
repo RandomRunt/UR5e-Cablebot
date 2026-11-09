@@ -353,8 +353,31 @@ scripts/cablebot.sh grip 0.00 10.0
 The FSR firmware rejects that action's `MOVE` protocol; use its high-level service.
 Do not start a second gripper server alongside `mock`, `sim-mission` or `pickup`.
 
-For a calibrated/flashed FSR gripper, stop other serial owners and start only the
-host using the configuration prepared above:
+### ROS serial bench test
+
+Only the gripper host is needed; the robot driver and mission can stay stopped.
+Stop other programs using the Teensy's serial port, including Serial Monitor.
+Flash matching firmware first: the repository has `ACTUATION_ENABLED=false`,
+so REARM/motion will be refused until the servo mapping/travel is configured and
+actuation is explicitly enabled. Set measured safe `open_angle_deg` and
+`close_angle_deg` values before sending OPEN/CLOSE; the 180/0-degree defaults are
+nominal command values, not measured travel.
+
+Terminal 1 — standalone ROS serial host for initial bench testing:
+
+```bash
+source scripts/env.sh
+scripts/cablebot.sh gripper-serial \
+  -p serial_device:=/dev/ttyACM0 \
+  -p use_fsr:=true \
+  -p command_enabled:=true \
+  -p require_force_contact:=false
+```
+
+Pass your measured angles as additional `-p open_angle_deg:=VALUE` and
+`-p close_angle_deg:=VALUE` parameters. Alternatively, start the same host using
+the configuration prepared above, which must already contain those measured
+angles and enabled FSR command settings:
 
 ```bash
 scripts/cablebot.sh gripper-serial \
@@ -362,8 +385,9 @@ scripts/cablebot.sh gripper-serial \
   -p serial_device:=/dev/ttyACM0
 ```
 
-The file must contain the measured servo angles and enabled FSR command settings.
-Replace the serial device with your actual device. In another terminal:
+Choose one host launch. Replace the serial device with your actual device.
+Terminal 2 — inspect `force_raw_adc`, `force_voltage_v`, `valid` and `fault`, then
+send commands one at a time after inspecting each result:
 
 ```bash
 scripts/cablebot.sh gripper-telemetry
@@ -379,6 +403,51 @@ Mode selection does not arm the servo. HOME is a commanded reference, not measur
 homing; FSR contact is not verified cable retention. Firmware detaches PWM on
 completion/contact. The [bench guide](../firmware/teensy_gripper/README.md) covers
 sensor-only, servo-only and combined trials.
+
+### Direct ROS service commands
+
+The helpers above call these services. In a sourced terminal, send one command
+at a time:
+
+```bash
+source scripts/env.sh
+ros2 service call /gripper/rearm std_srvs/srv/Trigger '{}'
+ros2 service call /gripper/control cablebot_interfaces/srv/GripperControl '{command: OPEN}'
+ros2 service call /gripper/control cablebot_interfaces/srv/GripperControl '{command: CLOSE}'
+ros2 service call /gripper/control cablebot_interfaces/srv/GripperControl '{command: HOME}'
+ros2 service call /gripper/stop std_srvs/srv/Trigger '{}'
+```
+
+The direct telemetry command is:
+
+```bash
+source scripts/env.sh
+ros2 topic echo /gripper/telemetry
+```
+
+STOP latches the firmware; inspect the mechanism and REARM before another motion.
+Service success for STOP means the host sent the request, not a confirmed physical stop.
+
+### Enable contact-checked CLOSE after calibration
+
+For initial timed bench commands with the firmware detector disabled, use
+`require_force_contact:=false`. Completion then means only that the command
+window ended. If the firmware detector is enabled, its CLOSE monitoring still
+applies even when the host does not require contact.
+
+After measuring the mounted FSR threshold, set `CONTACT_THRESHOLD_ADC` and
+`FORCE_CONTACT_ENABLED=true` in the firmware and reflash. Stop Terminal 1 and
+restart its launch with:
+
+```text
+-p require_force_contact:=true
+```
+
+Inspect telemetry, REARM, then CLOSE. A successful contact-checked response must
+contain `contact_checked: true` and `force_contact_detected: true`; an unchecked
+or unsuccessful CLOSE is rejected. Keep `use_fsr:=true` for this test. Use the
+OPEN/CLOSE service for this firmware; `grip WIDTH` belongs to the separate
+measured-width action protocol and is rejected by the FSR sketch.
 
 ## Mission or motion endpoints with an externally started stack
 
