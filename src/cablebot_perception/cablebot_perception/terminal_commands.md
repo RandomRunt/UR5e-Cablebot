@@ -13,31 +13,43 @@ Run these setup commands in each new terminal unless otherwise specified.
 
 ## Terminal 1 — ROS Bag Playback
 
+
+### if testing video
 Start this AFTER the perception node is running.
 
 ```bash
 ros2 bag play recordings/trial_01 --topics \
-  /camera/camera/color/image_raw \
-  /camera/camera/aligned_depth_to_color/image_raw \
-  /camera/camera/color/camera_info
+/camera/camera/color/image_raw \
+/camera/camera/aligned_depth_to_color/image_raw \
+/camera/camera/color/camera_info
 ```
 
 Replace `recordings/trial_01` with the recording you want to test.
 
 To replay continuously, add `--loop`.
 
+
+### if testing irl
+```bash
+ros2 launch realsense2_camera rs_launch.py \
+enable_color:=true \
+enable_depth:=true \
+align_depth.enable:=true
+```
+
+
 ## Terminal 2 — Perception Node
 
 ```bash
 ros2 run cablebot_perception cable_pose_estimator \
-  --ros-args -p enable_port_detection:=true
+--ros-args -p enable_port_detection:=true
 ```
 
 YOLO currently uses CPU inference by default.
 
 ## Terminal 3 — Camera Visualisation
 
-Use a normal Ubuntu terminal rather than the VS Code terminal.
+Use a normal **Ubuntu terminal** rather than the VS Code terminal.
 
 ```bash
 ros2 run rqt_image_view rqt_image_view
@@ -88,7 +100,7 @@ cd ~/MTRN4321_GroupProject/MTRN4231-A-3-Cablebot
 source /opt/ros/humble/setup.bash
 
 PYTHONNOUSERSITE=1 colcon build --symlink-install \
-  --packages-up-to cablebot_perception
+--packages-up-to cablebot_perception
 
 source install/setup.bash
 ```
@@ -101,48 +113,11 @@ If automatic CUDA selection is enabled in the code:
 
 ```bash
 CUDA_VISIBLE_DEVICES=-1 ros2 run cablebot_perception cable_pose_estimator \
-  --ros-args -p enable_port_detection:=true
+--ros-args -p enable_port_detection:=true
 ```
 
 The current YOLO code already specifies `device="cpu"`.
 
-## GitHub
-
-Current development branch:
-
-```text
-vision/yolo
-```
-
-Check status:
-
-```bash
-git status
-```
-
-Switch to vision branch:
-
-```bash
-git switch vision/yolo
-```
-
-Stage specific files:
-
-```bash
-git add <file_path>
-```
-
-Commit changes:
-
-```bash
-git commit -m "Commit message"
-```
-
-Push changes:
-
-```bash
-git push origin vision/yolo
-```
 
 ## YOLO Model Files
 
@@ -150,12 +125,6 @@ Current model used by perception:
 
 ```text
 src/cablebot_perception/cablebot_perception/models/cablebot_yolo.pt
-```
-
-New rotation-trained model (not yet integrated):
-
-```text
-runs/detect/runs/detect/rotation_experiment/weights/best.pt
 ```
 
 Training data:
@@ -166,14 +135,6 @@ dataset/
 
 Training runs and recordings are excluded from GitHub.
 
-## Pending Work
-
-- Test upside-down cable and connector orientations.
-- Test USB-A and RJ45 connectors and ports at different angles.
-- Evaluate the new rotation-trained model against the original model.
-- Test the two new ROS bag recordings.
-- Replace the existing YOLO weights only after successful testing.
-- Push updated model weights to GitHub.
 
 ## Recommended Startup Order
 
