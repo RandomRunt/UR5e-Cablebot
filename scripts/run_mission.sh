@@ -8,13 +8,14 @@ set -u
 mode="$1"; shift
 root="${CABLEBOT_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 exit_after=false
+config_given=false
 config="$root/config/local/bringup.yaml"
 args=()
 extra=" "
 for arg in "$@"; do
   case "$arg" in
     --exit) exit_after=true ;;
-    bringup_config:=*) config="${arg#bringup_config:=}" ;;
+    bringup_config:=*) config="${arg#bringup_config:=}"; config_given=true ;;
     *) args+=("$arg"); extra+="$arg " ;;
   esac
 done
@@ -32,6 +33,14 @@ if [ "$mode" = real ]; then
   if ! given launch_d435:=false; then
     lsusb | grep -q '8086:0b07' || refuse "real D435 not found (no 8086:0b07 in lsusb); replug it"
   fi
+  if grep -Eq '^\s*perception_detector:\s*yolo' "$config" && ! given perception_detector:=geometric; then
+    yolo_path="$(sed -n "s/^\s*yolo_python_path:\s*'\{0,1\}\([^' #]*\).*/\1/p" "$config" | head -1)"
+    yolo_path="${yolo_path/#\~/$HOME}"
+    if [ -n "$yolo_path" ]; then
+      PYTHONPATH="$yolo_path" /usr/bin/python3 -c 'import ultralytics' 2>/dev/null ||
+        refuse "YOLO (ultralytics) not installed in $yolo_path; see docs/PICKUP_TESTING.md"
+    fi
+  fi
   if ! given gripper_mode:=mock; then
     device="$(sed -n 's/^\s*gripper_serial:\s*\([^ #]*\).*/\1/p' "$config" | head -1)"
     [ -e "$device" ] || refuse "gripper Teensy not found at $device"
@@ -42,6 +51,7 @@ if [ "$mode" = real ]; then
   launch_command=("$root/scripts/cablebot.sh" pickup "bringup_config:=$config" execute:=true scene_ready:=true "${args[@]}")
 else
   given sim_scene:= || args+=('sim_scene:=0.30,0.20,45,0.50,0.30,60')
+  "$config_given" && args+=("bringup_config:=$config")
   launch_command=("$root/scripts/cablebot.sh" sim-mission "${args[@]}")
 fi
 

@@ -51,6 +51,8 @@ class MissionController(Node):
                         port_source='detection',    # or 'urdf' (fixed frames, port_frame_*)
                         gripper_interface='action', # or 'control' (/gripper/control OPEN/CLOSE)
                         update_planning_scene=True,
+                        require_cable_direction=False,
+                        waypoint_min_height=0.12,       # m; lowest waypoint 1 tried (camera about 0.25 m up)  # wait for a detection with the plug direction
                         tool_quaternion=[1.0, 0.0, 0.0, 0.0],
                         pickup_orientation_calibrated=False,
                         # Full cycle.
@@ -175,9 +177,18 @@ class MissionController(Node):
             time.sleep(0.02)
         raise RuntimeError(f'No fresh, confident {name} observation')
 
-    def observe_cable(self, after_ns=0, near=None):
-        msg, x, y = self.observe('cable', self.connectors, lambda m: self.as_base(m.header, m.grasp_pose.position),
-                                 after_ns, near)
+    def observe_cable(self, after_ns=0, near=None, need_direction=True):
+        # Needed at the scan only: move_cable lines the gripper up with it, and a close-up
+        # without direction keeps that orientation (the camera may not see the whole plug end).
+        need = need_direction and self.param('require_cable_direction') and self.param('use_detected_yaw')
+        try:
+            msg, x, y = self.observe('cable', self.connectors, lambda m: self.as_base(m.header, m.grasp_pose.position),
+                                     after_ns, near, accept=(lambda m: m.orientation_resolved) if need else None)
+        except RuntimeError:
+            if need:
+                raise RuntimeError('No cable detection with the plug direction: the gripper is never '
+                                   'lined up without it. Check the cable is fully visible on the table')
+            raise
         if msg.connector_type not in ('usb_a', 'rj45'):
             raise RuntimeError('Cable type is unknown: label the plug or set default_connector_type')
         if msg.header.frame_id == self.param('frame'):
@@ -295,17 +306,42 @@ class MissionController(Node):
         height = p.z + self.param('port_view_height')
         return self.stamped(make_pose((p.x - offset[0], p.y - offset[1], height - offset[2]), q))
 
-    def above_cable_pose(self):
+    def above_cable_pose(self, height=None):
         """Waypoint 1: straight above the grasp, already facing the plug direction."""
         above = copy.deepcopy(self.grasp)
-        above.pose.position.z = self.param('waypoint_height')
+        above.pose.position.z = self.param('waypoint_height') if height is None else height
         return above
 
     def move_above_grasp(self):
-        # follow_up = the descent, so the arm configuration suits both moves.
-        above = self.above_cable_pose()
-        a, b = above.pose.position, self.grasp.pose.position
-        self.move_to(above, follow_up=(b.x - a.x, b.y - a.y, b.z - a.z))
+        """Waypoint 1 at the highest height from which a straight descent works.
+
+        A cable close to the base makes the arm lean back to rise straight up, which the
+        safety planes forbid at the full height; lower is then the only flip-free way.
+        follow_up = the descent, so the arm configuration suits both moves.
+        """
+        reason = ''
+        for height in self.above_heights():
+            above = self.above_cable_pose(height)
+            a, b = above.pose.position, self.grasp.pose.position
+            try:
+                self.move_to(above, follow_up=(b.x - a.x, b.y - a.y, b.z - a.z), execute=False)
+            except RuntimeError as ex:
+                reason = str(ex)
+                continue
+            self.move_to(above, follow_up=(b.x - a.x, b.y - a.y, b.z - a.z))
+            self.above_height = height
+            if height < self.param('waypoint_height'):
+                self.get_logger().info('Above the cable at %.2f m: the full height needs a wrist flip' % height)
+            return
+        raise RuntimeError(f'No straight approach to the cable from any waypoint height: {reason}')
+
+    def above_heights(self):
+        top = float(self.param('waypoint_height'))
+        lowest = min(top, float(self.param('waypoint_min_height')))
+        heights = [top]
+        while heights[-1] - 0.03 >= lowest - 1e-6:
+            heights.append(round(heights[-1] - 0.03, 3))
+        return heights
 
     def grip(self, width, require_object=False):
         if self.param('gripper_interface') == 'control':
@@ -402,6 +438,12 @@ class MissionController(Node):
         q.x, q.y, q.z, q.w = [v/norm for v in values]
         return pose
 
+    def log_grasp(self, label):
+        p, q = self.grasp.pose.position, self.grasp.pose.orientation
+        yaw = math.degrees(math.atan2(2*(q.w*q.z + q.x*q.y), 1 - 2*(q.y*q.y + q.z*q.z)))
+        self.get_logger().info('%s grasp target (%.3f, %.3f, %.3f), gripper yaw %.1f deg'
+                               % (label, p.x, p.y, p.z, yaw))
+
     def perform(self):
         stage = self.sequence.next_step
         if self.sequence.failed or self.cancel.is_set():
@@ -423,6 +465,7 @@ class MissionController(Node):
             self.cable_scan = msg
             self.grasp = self.grasp_in_base(msg)
             self.connector_type = msg.connector_type
+            self.log_grasp('Scan')
             self.get_logger().info(f'Scan: {msg.connector_type} cable, port box located')
         elif stage == 'move_cable':
             self.move_above_grasp()
@@ -430,9 +473,10 @@ class MissionController(Node):
         elif stage == 'observe_depth':
             # Close-up: much better position and direction than the view from home.
             g = self.grasp.pose.position
-            msg = self.observe_cable(self.depth_after_ns, near=(g.x, g.y))
+            msg = self.observe_cable(self.depth_after_ns, near=(g.x, g.y), need_direction=False)
             self.grasp = self.grasp_in_base(msg)
             self.connector_type = msg.connector_type
+            self.log_grasp('Close-up')
             self.get_logger().info(f'Close-up: {msg.connector_type} grasp refined')
         elif stage == 'open_gripper':
             self.grip(self.param('open_width'))
@@ -447,7 +491,7 @@ class MissionController(Node):
             self.call(self.payload, SetBool.Request(data=True))
         elif stage == 'lift':
             lift = copy.deepcopy(self.grasp)
-            lift.pose.position.z = self.param('waypoint_height')
+            lift.pose.position.z = getattr(self, 'above_height', self.param('waypoint_height'))
             self.move_to(lift, cartesian=True)
         elif stage == 'move_fixture':
             # Waypoint 2: above the box from the scan, gripper still pointing down.

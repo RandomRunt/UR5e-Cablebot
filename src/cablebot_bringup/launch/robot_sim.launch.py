@@ -98,7 +98,9 @@ def start(context):
         scene_files.append(os.path.join(description, 'config', 'simulation_scene.yaml'))
     workcell_file = options.get('workcell_config', '') or os.path.join(description, 'config', 'workcell.yaml')
     gripper_file = options.get('gripper_config', '') or os.path.join(description, 'config', 'gripper.yaml')
-    if workcell:
+    # static_port_box false: the port box enters the planning scene only when the mission
+    # detects it (update_scene), so RViz shows no box until the D435 sees one.
+    if workcell and options.get('static_port_box', 'true') == 'true':
         scene_files.append(workcell_file)
     if simulation or workcell or end_effector != 'none':
         if simulation and not workcell and end_effector in ('none', 'stub'):
@@ -110,6 +112,7 @@ def start(context):
             # Cablebot options into a wrapper whose arg defaults the include honours.
             settings = {'end_effector': end_effector, 'table_visual': str(simulation).lower(),
                         'workcell': str(workcell).lower(), 'show_cable': 'false', 'show_fixture': 'false',
+                        'workcell_frames': options.get('static_port_box', 'true'),
                         'gripper_config': gripper_file, 'workcell_config': workcell_file}
             wrapper = ['<?xml version="1.0"?>',
                        '<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="$(arg name)">']
@@ -270,6 +273,8 @@ def generate_launch_description():
         DeclareLaunchArgument('end_effector_stub', default_value='false', choices=['true', 'false'],
                               description='Legacy: same as end_effector:=stub'),
         DeclareLaunchArgument('end_effector', default_value='gripper', choices=['none', 'stub', 'gripper']),
+        DeclareLaunchArgument('static_port_box', default_value='true', choices=['true', 'false'],
+                              description='false: no fixed port box object or box/port/cable frames; the detected ones only'),
         DeclareLaunchArgument('workcell', default_value='true', choices=['true', 'false'],
                               description='PC/backplate collision objects + port/cable TF frames'),
         DeclareLaunchArgument('headless_mode', default_value='false', choices=['true', 'false'],

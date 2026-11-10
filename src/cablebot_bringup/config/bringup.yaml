@@ -19,10 +19,13 @@ bringup:
     end_effector_stub: false # Legacy: same as end_effector: stub
     end_effector: gripper  # none, stub (orange placeholder, fake only) or gripper (CAD housing)
     workcell: true         # PC/backplate collision + port/cable TF frames (description config/workcell.yaml)
+    static_port_box: true  # false: no port box in the planning scene/RViz until the D435 detects it (demo needs true)
     gripper_config: ''     # Empty = cablebot_description/config/gripper.yaml
     workcell_config: ''    # Empty = cablebot_description/config/workcell.yaml
     launch_d435: true
     launch_perception: true
+    perception_detector: geometric  # geometric (depth/colour) or yolo (teammate's YOLO model + this node's bridge)
+    yolo_python_path: '~/.local/share/cablebot_yolo'  # private ultralytics/torch install for the YOLO node; '' = system-wide
     launch_gripper: true
     launch_mission: true
 
@@ -50,6 +53,9 @@ cable_pose_estimator:
     # Cable type without a colour label (blue = usb_a, yellow = rj45). Width alone cannot
     # separate the two plugs, so this is an ASSUMPTION; '' makes the mission refuse them.
     default_connector_type: usb_a
+    # detector is set by bringup perception_detector. With yolo: false = box only from the two
+    # YOLO ports (use if the depth-based box is unreliable on the real table).
+    depth_box: true
 
 mission_controller:
   ros__parameters:
@@ -58,11 +64,13 @@ mission_controller:
     grip_effort: 10.0
     tool_quaternion: [0.0, 1.0, 0.0, 0.0]  # fallback without TCP TF: gripper as at home
     use_detected_yaw: true        # turn the gripper to the detected plug direction
+    require_cable_direction: true  # never approach without the plug direction (no detection = clear failure)
     grasp_min_tcp_height: 0.014   # m; finger tips are 0.010 below the TCP: keep them 4 mm off the table
     operation_timeout: 180.0      # s; the pendant speed slider stretches real moves
     observation_timeout: 8.0
     observation_samples: 3        # detections that must agree before they are used
     waypoint_height: 0.18         # m, TCP above the cable for the close-up; higher makes the upper arm reach the side wall
+    waypoint_min_height: 0.12     # m; lower waypoints tried (0.03 steps) when the full height needs a wrist flip
     port_view_height: 0.32        # m, camera above the box top for the port check
     port_source: detection        # detection or urdf (fixed frames below)
     gripper_interface: action     # action (measured width) or control (Teensy OPEN/CLOSE)

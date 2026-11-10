@@ -35,7 +35,7 @@ scene + RViz, no devices), `sim-run` (one command: whole mission on the fake rob
 ## Architecture (big picture)
 
 - **Data flow:** D435 (realsense2_camera, or the rendered `sim_d435` in simulation) → `cable_pose_estimator` →
-  `/cable_pose`, `/port_box_pose`, `/port_pose` in `base_link`, using the camera TF at each image's time. `mission_controller` consumes them. It drives
+  `/cable_pose`, `/port_box_pose`, `/port_pose` in `base_link`, using the camera TF at each image's time. With `perception_detector: yolo` the teammate's `yolo_detector` publishes camera-frame `/yolo/*` and `cable_pose_estimator` bridges them (YOLO libraries in `~/.local/share/cablebot_yolo`, see `docs/PICKUP_TESTING.md`). `mission_controller` consumes them. It drives
   motion only through `/motion/*` services (`move`, `named`, `stop`, `rearm`, `held_connector`,
   `insertion_contact`) and the gripper through the `/gripper_command` action. It exposes `/mission/next|reset|stop`
   and the `/execute_task` action. The mock backend (`cablebot_bringup/mock_backend.py`) implements the same

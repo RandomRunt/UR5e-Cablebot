@@ -85,9 +85,10 @@ class MockMission(unittest.TestCase):
         handle=self.wait(run.send_goal_async(ExecuteTask.Goal()))
         reply=self.wait(handle.get_result_async())
         self.assertEqual(reply.status,4);self.assertTrue(reply.result.success,reply.result.reason)
-        # Twelve /motion/move calls per cycle, two cycles; fail the next move
+        # Fourteen /motion/move calls per cycle (two plan-only checks above the cable), two cycles;
+        # fail the executed move_cable of the third (its plan-only check is #29)
         # (move_cable after home and scan_workspace succeed).
-        self.parameter('mock_backend','failure_on_move',25)
+        self.parameter('mock_backend','failure_on_move',30)
         self.assertTrue(self.trigger('/mission/reset').success)
         self.assertIn('home succeeded',self.trigger('/mission/next').message)
         self.assertTrue(self.trigger('/mission/next').success)

@@ -188,6 +188,8 @@ class MotionController : public rclcpp::Node {
               auto end = pose;
               end.position.x += f.x; end.position.y += f.y; end.position.z += f.z;
               const auto ends = ikCandidates(end, why);
+              const auto &o = pose.orientation;
+              const bool tool_down = 1.0 - 2.0 * (o.x * o.x + o.y * o.y) < -0.9;
               for (size_t i = 0; i < ends.size() && i < kIkAlternatives; ++i) {
                 // Walk the line backwards from its end: this start is on the end's
                 // branch by construction. Separate IK of the start is only the fallback.
@@ -195,6 +197,14 @@ class MotionController : public rclcpp::Node {
                 std::vector<double> walked;
                 if (walkBack(ends[i], pose, walked)) starts.insert(starts.begin(), walked);
                 for (size_t k = 0; k < starts.size() && k < kIkAlternatives; ++k) {
+                  // Gripper pointing down (above a cable): only the working posture (preferred
+                  // elbow and wrist sides, facing the target), never a flipped one; the mission then
+                  // tries a lower waypoint. Turning moves (gripper to horizontal) are unchanged.
+                  if (tool_down && !workConfiguration(starts[k], pose)) {
+                    RCLCPP_INFO(get_logger(), "Start %s rejected: would flip the arm configuration",
+                                fmt(starts[k]).c_str());
+                    continue;
+                  }
                   // Wrap first: KDL follows a different path from a start 2*pi away.
                   wrapNear(starts[k], move_->getCurrentJointValues());
                   if (!lineWorks(starts[k], pose, f, why)) {
@@ -534,6 +544,16 @@ class MotionController : public rclcpp::Node {
                   distance(out[0], near), reference ? "reference" : "current", out.size(), seeds.size(),
                   fmt(out[0]).c_str());
     return out;
+  }
+  // Working posture for tool-down poses: preferred_elbow/wrist_sign (home's when 0), facing the target.
+  bool workConfiguration(const std::vector<double> &q, const geometry_msgs::msg::Pose &pose) {
+    if (q.size() < 5) return true;
+    auto home = named_.find("home");
+    const bool have_home = home != named_.end() && home->second.size() > 4;
+    const int elbow = preferred_elbow_ ? preferred_elbow_ : (have_home && home->second[2] > 0 ? 1 : -1);
+    const int wrist = preferred_wrist_ ? preferred_wrist_ : (have_home && std::sin(home->second[4]) > 0 ? 1 : -1);
+    return (q[2] > 0 ? 1 : -1) == elbow && (std::sin(q[4]) > 0 ? 1 : -1) == wrist &&
+           std::cos(q[0] - std::atan2(pose.position.y, pose.position.x)) > 0;
   }
   // Straight line from joint state `end` back to `pose`; `start` is where it arrives.
   bool walkBack(const std::vector<double> &end, const geometry_msgs::msg::Pose &pose, std::vector<double> &start) {

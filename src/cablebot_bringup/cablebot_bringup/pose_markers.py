@@ -36,7 +36,7 @@ def above(pose, dz):
 class PoseMarkers(Node):
     def __init__(self):
         super().__init__('pose_markers')
-        self.declare_parameter('lifetime', 2.0)
+        self.declare_parameter('lifetime', 1.0)
         self.lifetime = Duration(seconds=float(self.get_parameter('lifetime').value)).to_msg()
         self.pub = self.create_publisher(MarkerArray, '/cablebot/markers', 10)
         self.create_subscription(ConnectorDetection, '/cable_pose', self.on_cable, 10)
