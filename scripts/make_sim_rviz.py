@@ -19,6 +19,7 @@ IMAGES = [
     ('D435', '/camera/camera/color/image_raw'),
     ('D435 depth', '/camera/camera/aligned_depth_to_color/image_raw'),
     ('D435 detections', '/depth/debug_image'),
+    ('YOLO detections', '/yolo/debug_image'),
 ]
 
 
@@ -42,8 +43,11 @@ def image_display(name, topic):
     }
 
 
-TF_FRAMES = ['world', 'base_link', 'tool0', 'gripper_base_link', 'gripper_tcp', 'cable_pick',
-             'pc_backplate', 'port_usb_a', 'port_rj45', 'camera_link', 'camera_color_optical_frame']
+# Only frames that move with the robot: the workcell's fixed cable/port placeholder frames
+# would look like detections that never update. Live detections are the markers.
+TF_FRAMES = ['world', 'base_link', 'tool0', 'gripper_base_link', 'gripper_tcp',
+             'camera_link', 'camera_color_optical_frame', 'detected_cable', 'detected_port_box',
+             'detected_port_usb_a', 'detected_port_rj45']
 
 
 def topic(value, reliability='Reliable'):
@@ -56,7 +60,7 @@ def cablebot_displays():
     frames.update({name: {'Value': True} for name in TF_FRAMES})
     return [
         {'Class': 'rviz_default_plugins/TF', 'Enabled': True, 'Name': 'Cablebot frames',
-         'Frame Timeout': 15, 'Frames': frames, 'Marker Scale': 0.25, 'Show Arrows': False,
+         'Frame Timeout': 2, 'Frames': frames, 'Marker Scale': 0.25, 'Show Arrows': False,
          'Show Axes': True, 'Show Names': True, 'Update Interval': 0, 'Value': True},
         {'Class': 'rviz_default_plugins/MarkerArray', 'Enabled': True,
          'Name': 'Cable/port detections', 'Namespaces': {}, 'Topic': topic('/cablebot/markers'),

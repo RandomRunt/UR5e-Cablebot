@@ -4,9 +4,14 @@ Every processed frame gives: /port_box_pose (box top), /port_pose (each visible 
 /cable_pose (each cable, nearest the base first), /depth/debug_image, and live outlines
 on /cablebot/markers for RViz. The camera pose comes from TF at each image's timestamp,
 so it works from the home scan and while the eye-in-hand camera moves.
+
+detector: yolo uses the YOLO node's detections (/yolo/cable_pose, /yolo/port_pose, camera
+optical frame) for cable and port type and position. This node then adds what YOLO does not
+give: base_link coordinates, the box (from depth, or from two ports), port height and
+orientation from the box top, and the plug direction from the matching geometric cable.
 """
+from collections import deque
 import math
-from pathlib import Path
 
 import cv2
 import message_filters
@@ -19,12 +24,11 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
-from tf2_ros import Buffer, TransformListener
+from geometry_msgs.msg import TransformStamped
+from tf2_ros import Buffer, TransformBroadcaster, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
-from ament_index_python.packages import get_package_share_directory
 from cablebot_interfaces.msg import BoxDetection, ConnectorDetection, PortDetection
-from .scene_detection import Settings, detect_scene, rect_corners
-from .yolo_scene import associate_yolo
+from .scene_detection import Settings, detect_scene, rect_corners, to_local
 
 
 def yaw_quaternion(yaw):
@@ -55,35 +59,23 @@ class CablePoseEstimator(Node):
                         frame='base_link', max_rate=10.0, tf_timeout=0.5, table_z=0.0,
                         min_depth=0.15, max_depth=1.5, box_length=0.20, box_width=0.08, box_top=0.12,
                         black_max_value=65, plug_tip_offset=0.028, default_connector_type='',
-                        detection_backend='geometric', yolo_model_path='',
-                        yolo_python='/usr/bin/python3', yolo_confidence=0.5,
-                        yolo_image_size=640, yolo_threads=2, yolo_timeout=2.0,
-                        yolo_startup_timeout=30.0, yolo_depth_tolerance=0.03)
+                        detector='geometric', yolo_cable_topic='/yolo/cable_pose', yolo_port_topic='/yolo/port_pose',
+                        yolo_max_age=1.0, yolo_match_distance=0.03, depth_box=True)
         for key, value in defaults.items():
             self.declare_parameter(key, value)
         get = lambda name: self.get_parameter(name).value
         self.frame = get('frame')
-        self.backend = get('detection_backend')
-        if self.backend not in ('geometric', 'yolo'):
-            raise ValueError('detection_backend must be geometric or yolo')
-        if not math.isfinite(get('yolo_depth_tolerance')) or get('yolo_depth_tolerance') <= 0:
-            raise ValueError('yolo_depth_tolerance must be finite and positive')
-        self.detector = None
-        self.warned_yolo = False
-        if self.backend == 'yolo':
-            from .yolo_inference import YoloDetector
-            model = get('yolo_model_path') or str(
-                Path(get_package_share_directory('cablebot_perception')) / 'models' / 'cablebot_yolo.pt')
-            self.detector = YoloDetector(model, python=get('yolo_python'), confidence=get('yolo_confidence'),
-                                         image_size=get('yolo_image_size'), threads=get('yolo_threads'),
-                                         timeout=get('yolo_timeout'), startup_timeout=get('yolo_startup_timeout'))
-            self.get_logger().warning('YOLO26 class association enabled; geometric pose/depth checks retained. '
-                                      'Rotation robustness and physical grasp accuracy remain unverified.')
         self.settings = Settings(table_z=float(get('table_z')), min_depth=float(get('min_depth')),
                                  max_depth=float(get('max_depth')), box_size=(float(get('box_length')), float(get('box_width'))),
                                  box_top=float(get('box_top')), dark_value=int(get('black_max_value')),
                                  plug_tip_offset=float(get('plug_tip_offset')),
                                  default_connector_type=get('default_connector_type'))
+        self.yolo = get('detector') == 'yolo'
+        if get('detector') not in ('geometric', 'yolo'):
+            raise ValueError('detector must be geometric or yolo')
+        if self.yolo:
+            # Cable type comes from YOLO; the geometry only supplies the plug direction.
+            self.settings.default_connector_type = 'unknown'
         self.min_period = 1.0/float(get('max_rate'))
         self.last_processed = 0.0
         self.pending = None
@@ -102,7 +94,19 @@ class CablePoseEstimator(Node):
         self.port_pub = self.create_publisher(PortDetection, '/port_pose', 10)
         self.debug = self.create_publisher(Image, '/depth/debug_image', 10)
         self.markers = self.create_publisher(MarkerArray, '/cablebot/markers', 10)
+        # Live TF frames for what the D435 sees now (RViz fades them when detection stops).
+        self.broadcaster = TransformBroadcaster(self)
         self.create_timer(0.02, self.process_pending)
+        self.counts = dict(frames=0, box=0, cables=0, ports=0, yolo_in=0, yolo_tf_dropped=0)
+        self.create_timer(5.0, self.report)
+        self.yolo_queue = deque(maxlen=100)
+        self.last_scene = None   # (time s, scene) from the geometric detection
+        self.recent_ports = {}   # type -> (time s, msg in base_link)
+        if self.yolo:
+            self.create_subscription(ConnectorDetection, get('yolo_cable_topic'), self.on_yolo, 20)
+            self.create_subscription(PortDetection, get('yolo_port_topic'), self.on_yolo, 20)
+            self.get_logger().info('detector=yolo: cable and port type/position from %s and %s'
+                                   % (get('yolo_cable_topic'), get('yolo_port_topic')))
 
     def on_info(self, msg):
         self.info = msg
@@ -111,7 +115,25 @@ class CablePoseEstimator(Node):
         # Newest frames only: the timer processes them once TF at their time has arrived.
         self.pending = (rgb, depth)
 
+    def on_yolo(self, msg):
+        self.counts['yolo_in'] += 1
+        self.yolo_queue.append(msg)
+
+    def report(self):
+        """One line every 5 s: what was detected and published (or why not)."""
+        c = self.counts
+        text = 'last 5 s: %d frames processed; published box %d, cables %d, ports %d' % (
+            c['frames'], c['box'], c['cables'], c['ports'])
+        if self.yolo:
+            text += '; YOLO detections in %d, dropped for missing camera TF %d' % (c['yolo_in'], c['yolo_tf_dropped'])
+        if c['frames'] == 0:
+            text += ' (no synchronised colour+depth frames with camera TF: check the D435 and TF)'
+        self.get_logger().info(text)
+        self.counts = {key: 0 for key in c}
+
     def process_pending(self):
+        if self.yolo:
+            self.process_yolo()
         if self.pending is None or self.info is None:
             return
         now = self.get_clock().now().nanoseconds*1e-9
@@ -141,37 +163,164 @@ class CablePoseEstimator(Node):
         if self.info.header.frame_id != rgb.header.frame_id or depth.header.frame_id != rgb.header.frame_id:
             return
         self.last_processed = now
+        self.counts['frames'] += 1
         r, t = transform.transform.rotation, transform.transform.translation
         k = self.info.k
         scene = detect_scene(image, values, (k[0], k[4], k[2], k[5]), rotation_matrix((r.x, r.y, r.z, r.w)),
                              np.array((t.x, t.y, t.z), np.float32), self.settings)
-        if self.detector is not None:
-            try:
-                detections = self.detector.predict(image)
-                scene = associate_yolo(scene, detections, values, (k[0], k[4], k[2], k[5]),
-                                       rotation_matrix((r.x, r.y, r.z, r.w)), (t.x, t.y, t.z),
-                                       self.settings.min_depth, self.settings.max_depth,
-                                       float(self.get_parameter('yolo_depth_tolerance').value))
-            except RuntimeError as ex:
-                if not self.warned_yolo:
-                    self.get_logger().error(f'YOLO perception stopped: {ex}; restart after fixing the worker')
-                    self.warned_yolo = True
-                return  # No synthetic/geometric fallback after YOLO failure.
+        if self.yolo and not self.get_parameter('depth_box').value:
+            scene['box'] = None  # box from the two YOLO ports only
         self.publish_scene(scene, rgb.header.stamp)
         self.publish_debug(image, scene, rgb.header)
 
+    def publish_frame(self, name, stamp, pose):
+        t = TransformStamped()
+        t.header.stamp, t.header.frame_id, t.child_frame_id = stamp, self.frame, name
+        t.transform.translation.x, t.transform.translation.y, t.transform.translation.z = \
+            pose.position.x, pose.position.y, pose.position.z
+        t.transform.rotation = pose.orientation
+        self.broadcaster.sendTransform(t)
+
+    def now_s(self):
+        return self.get_clock().now().nanoseconds*1e-9
+
+    def process_yolo(self):
+        """Publish each YOLO detection in base_link once TF at its image time is available."""
+        timeout = float(self.get_parameter('tf_timeout').value)
+        waiting = deque()
+        while self.yolo_queue:
+            msg = self.yolo_queue.popleft()
+            stamp = Time.from_msg(msg.header.stamp)
+            try:
+                t = self.tf.lookup_transform(self.frame, msg.header.frame_id, stamp)
+            except Exception:
+                if self.now_s() - stamp.nanoseconds*1e-9 <= timeout:
+                    waiting.append(msg)
+                else:
+                    self.counts['yolo_tf_dropped'] += 1
+                continue
+            r, p = t.transform.rotation, t.transform.translation
+            local = msg.grasp_pose.position if isinstance(msg, ConnectorDetection) else msg.pose.position
+            xyz = rotation_matrix((r.x, r.y, r.z, r.w)) @ np.array((local.x, local.y, local.z), np.float32)
+            xyz = xyz + np.array((p.x, p.y, p.z), np.float32)
+            if isinstance(msg, ConnectorDetection):
+                self.publish_yolo_cable(msg, xyz)
+            else:
+                self.publish_yolo_port(msg, xyz)
+        self.yolo_queue.extend(waiting)
+
+    def recent_scene(self):
+        if self.last_scene and self.now_s() - self.last_scene[0] <= float(self.get_parameter('yolo_max_age').value):
+            return self.last_scene[1]
+        return None
+
+    def current_box(self):
+        """The depth-detected box, or one estimated from the two port types seen together."""
+        scene = self.recent_scene()
+        if scene is not None and scene['box'] is not None:
+            box = scene['box']
+            return dict(center=tuple(box['center']), yaw=box['yaw'], top=box['top'], size=box['size'],
+                        confidence=box['confidence'])
+        age = float(self.get_parameter('yolo_max_age').value)
+        ports = [xyz for t, xyz in self.recent_ports.values() if self.now_s() - t <= age]
+        if len(ports) < 2:
+            return None
+        a, b = ports[0], ports[1]
+        return dict(center=((a[0] + b[0])/2, (a[1] + b[1])/2), yaw=math.atan2(b[1] - a[1], b[0] - a[0]),
+                    top=(a[2] + b[2])/2, size=self.settings.box_size, confidence=0.5)
+
+    def publish_yolo_port(self, msg, xyz):
+        if msg.connector_type not in ('usb_a', 'rj45'):
+            return
+        self.recent_ports[msg.connector_type] = (self.now_s(), (float(xyz[0]), float(xyz[1]), float(xyz[2])))
+        box = self.current_box()
+        if box is None:
+            return
+        scene = self.recent_scene()
+        if scene is None or scene['box'] is None:
+            self.publish_box(box, msg.header.stamp)
+        lx, ly = to_local(np.array((xyz[0], xyz[1])), box['center'], box['yaw'])
+        if abs(lx) > box['size'][0]/2 + 0.03 or abs(ly) > box['size'][1]/2 + 0.03:
+            return  # not on the box top
+        out = PortDetection(port_id=msg.port_id, connector_type=msg.connector_type, confidence=float(msg.confidence))
+        out.header.stamp, out.header.frame_id = msg.header.stamp, self.frame
+        # The opening is on the box top; its wide side runs along the box (as modelled).
+        out.pose.position.x, out.pose.position.y, out.pose.position.z = float(xyz[0]), float(xyz[1]), float(box['top'])
+        o = out.pose.orientation
+        o.x, o.y, o.z, o.w = port_quaternion(box['yaw'])
+        self.port_pub.publish(out)
+        self.publish_frame('detected_port_' + out.connector_type, out.header.stamp, out.pose)
+        self.counts['ports'] += 1
+
+    def publish_yolo_cable(self, msg, xyz):
+        if msg.connector_type not in ('usb_a', 'rj45'):
+            return
+        out = ConnectorDetection(connector_id=msg.connector_id, connector_type=msg.connector_type,
+                                 confidence=float(msg.confidence), orientation_resolved=False)
+        out.header.stamp, out.header.frame_id = msg.header.stamp, self.frame
+        grasp, z, yaw = (float(xyz[0]), float(xyz[1])), self.settings.table_z + self.settings.plug_center_height, 0.0
+        direction = self.plug_direction(np.array(grasp))
+        if direction is not None:
+            yaw, z = direction
+            out.orientation_resolved = True
+        for pose in (out.connector_pose, out.grasp_pose):
+            pose.position.x, pose.position.y, pose.position.z = grasp[0], grasp[1], z
+            o = pose.orientation
+            o.x, o.y, o.z, o.w = yaw_quaternion(yaw)
+        self.pub.publish(out)
+        self.publish_frame('detected_cable', out.header.stamp, out.grasp_pose)
+        self.counts['cables'] += 1
+
+    def plug_direction(self, plug):
+        """Plug direction at a YOLO plug position, from the geometric cable outline passing it.
+
+        Uses the outline near the plug, not the geometric tip, so it works whichever end the
+        geometric detector took as the plug. Points away from the rest of the cable.
+        Returns (yaw, z) or None.
+        """
+        scene = self.recent_scene()
+        if scene is None:
+            return None
+        limit = float(self.get_parameter('yolo_match_distance').value)
+        best = None
+        for cable in scene['cables']:
+            points = np.asarray(cable['outline'], float)
+            if len(points) < 3:
+                continue
+            gap = float(np.min(np.linalg.norm(points - plug, axis=1)))
+            if gap <= limit and (best is None or gap < best[0]):
+                best = (gap, points, cable)
+        if best is None:
+            return None
+        _, points, cable = best
+        local = points[np.linalg.norm(points - plug, axis=1) < self.settings.tip_axis_window]
+        if len(local) < 3:
+            return None
+        _, _, vt = np.linalg.svd(local - local.mean(axis=0), full_matrices=False)
+        axis = vt[0]
+        # The cable body lies behind the plug: point the axis away from it.
+        if np.dot(points.mean(axis=0) - plug, axis) > 0:
+            axis = -axis
+        return float(math.atan2(axis[1], axis[0])), float(cable['z'])
+
+    def publish_box(self, box, stamp):
+        msg = BoxDetection(confidence=float(box['confidence']))
+        msg.header.stamp, msg.header.frame_id = stamp, self.frame
+        msg.pose.position.x, msg.pose.position.y, msg.pose.position.z = *box['center'], box['top']
+        o = msg.pose.orientation
+        o.x, o.y, o.z, o.w = yaw_quaternion(box['yaw'])
+        msg.length, msg.width = float(box['size'][0]), float(box['size'][1])
+        self.box_pub.publish(msg)
+        self.publish_frame('detected_port_box', stamp, msg.pose)
+        self.counts['box'] += 1
+
     def publish_scene(self, scene, stamp):
+        self.last_scene = (self.now_s(), scene)
         box = scene['box']
         markers = MarkerArray()
         if box is not None:
-            msg = BoxDetection(confidence=float(box['confidence']))
-            msg.header.stamp, msg.header.frame_id = stamp, self.frame
-            msg.pose.position.x, msg.pose.position.y, msg.pose.position.z = *box['center'], box['top']
-            o = msg.pose.orientation
-            o.x, o.y, o.z, o.w = yaw_quaternion(box['yaw'])
-            msg.length, msg.width = float(box['size'][0]), float(box['size'][1])
-            self.box_pub.publish(msg)
-        for index, port in enumerate(scene['ports']):
+            self.publish_box(box, stamp)
+        for index, port in enumerate([] if self.yolo else scene['ports']):
             msg = PortDetection(port_id='%s_%d' % (port['type'], index), connector_type=port['type'],
                                 confidence=float(port['confidence']))
             msg.header.stamp, msg.header.frame_id = stamp, self.frame
@@ -179,6 +328,8 @@ class CablePoseEstimator(Node):
             o = msg.pose.orientation
             o.x, o.y, o.z, o.w = port_quaternion(port['yaw'])
             self.port_pub.publish(msg)
+            self.publish_frame('detected_port_' + port['type'], stamp, msg.pose)
+            self.counts['ports'] += 1
         for index, cable in enumerate(scene['cables']):
             msg = ConnectorDetection(connector_id='cable_%d' % (index + 1), connector_type=cable['type'],
                                      confidence=float(cable['confidence']), orientation_resolved=True)
@@ -187,7 +338,11 @@ class CablePoseEstimator(Node):
                 pose.position.x, pose.position.y, pose.position.z = float(cable['grasp'][0]), float(cable['grasp'][1]), float(cable['z'])
                 o = pose.orientation
                 o.x, o.y, o.z, o.w = yaw_quaternion(cable['yaw'])
-            self.pub.publish(msg)
+            if not self.yolo:
+                self.pub.publish(msg)
+                if index == 0:
+                    self.publish_frame('detected_cable', stamp, msg.grasp_pose)
+                self.counts['cables'] += 1
             points = cable['outline']
             order = np.argsort(np.linalg.norm(points - cable['tip'], axis=1))
             outline = Marker(ns='cable_outline', id=index, type=Marker.SPHERE_LIST, action=Marker.ADD)
@@ -195,7 +350,7 @@ class CablePoseEstimator(Node):
             outline.pose.orientation.w = 1.0
             outline.scale.x = outline.scale.y = outline.scale.z = 0.006
             outline.color.r, outline.color.g, outline.color.b, outline.color.a = 1.0, 0.2, 0.8, 0.9
-            outline.lifetime = Duration(seconds=1.0).to_msg()
+            outline.lifetime = Duration(seconds=0.5).to_msg()
             outline.points = [Point(x=float(p[0]), y=float(p[1]), z=float(cable['z'])) for p in points[order]]
             markers.markers.append(outline)
         if markers.markers:
@@ -208,15 +363,8 @@ class CablePoseEstimator(Node):
                 image[item['mask']] = image[item['mask']]//2 + np.array(colour, np.uint8)//2
         for cable in scene['cables']:
             image[cable['mask']] = (200, 0, 200)
-        for detection in scene.get('yolo', []):
-            x0, y0, x1, y1 = map(int, detection['bbox'])
-            colour = (0, 200, 0) if detection['accepted'] else (0, 150, 255)
-            cv2.rectangle(image, (x0, y0), (x1, y1), colour, 2)
-            label = '%s %.2f%s' % (detection['name'], detection['confidence'],
-                                    ' pose accepted' if detection['accepted'] else ' 2D only')
-            cv2.putText(image, label, (x0, max(15, y0 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, colour, 1)
         y = 20
-        lines = [self.backend + ': box %s' % ('%.0f%%' % (100*scene['box']['confidence']) if scene['box'] else 'not found'),
+        lines = ['box %s' % ('%.0f%%' % (100*scene['box']['confidence']) if scene['box'] else 'not found'),
                  'ports: ' + (', '.join(p['type'] for p in scene['ports']) or 'none'),
                  'cables: ' + (', '.join(c['type'] for c in scene['cables']) or 'none')]
         for line in lines:
@@ -225,11 +373,6 @@ class CablePoseEstimator(Node):
         debug = self.bridge.cv2_to_imgmsg(image, 'bgr8')
         debug.header = header
         self.debug.publish(debug)
-
-    def destroy_node(self):
-        if self.detector is not None:
-            self.detector.close()
-        super().destroy_node()
 
 
 def main(args=None):

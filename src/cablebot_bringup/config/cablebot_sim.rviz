@@ -229,7 +229,7 @@ Visualization Manager:
   - Class: rviz_default_plugins/TF
     Enabled: true
     Name: Cablebot frames
-    Frame Timeout: 15
+    Frame Timeout: 2
     Frames:
       All Enabled: false
       world:
@@ -242,17 +242,17 @@ Visualization Manager:
         Value: true
       gripper_tcp:
         Value: true
-      cable_pick:
-        Value: true
-      pc_backplate:
-        Value: true
-      port_usb_a:
-        Value: true
-      port_rj45:
-        Value: true
       camera_link:
         Value: true
       camera_color_optical_frame:
+        Value: true
+      detected_cable:
+        Value: true
+      detected_port_box:
+        Value: true
+      detected_port_usb_a:
+        Value: true
+      detected_port_rj45:
         Value: true
     Marker Scale: 0.25
     Show Arrows: false
@@ -333,6 +333,20 @@ Visualization Manager:
     Value: true
     Topic:
       Value: /depth/debug_image
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+  - Class: rviz_default_plugins/Image
+    Enabled: true
+    Name: YOLO detections
+    Max Value: 1
+    Median window: 5
+    Min Value: 0
+    Normalize Range: true
+    Value: true
+    Topic:
+      Value: /yolo/debug_image
       Depth: 5
       Durability Policy: Volatile
       History Policy: Keep Last

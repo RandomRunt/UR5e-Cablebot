@@ -9,7 +9,7 @@ constexpr uint16_t ADC_MAX = 4095; // Explicit 12-bit acquisition.
 // Host selects FSR or explicit open-loop mode; selection never arms motion.
 // Fill from the exact servo model, unloaded mechanism trials and PSU ratings.
 // No servo pulses are sent until the configuration is explicitly enabled.
-constexpr bool ACTUATION_ENABLED = false; // Enable only after bench calibration.
+constexpr bool ACTUATION_ENABLED = true;
 // Nominal SunFounder SF3218MG (20 kg, 270-degree) mapping; not measured calibration.
 // Confirm exact model before use; existing gripper travel below is not expanded.
 constexpr uint16_t MIN_PULSE_US = 500;
@@ -33,4 +33,5 @@ constexpr uint32_t SAMPLE_MS = 50;
 // Required for host watchdog and bench acquisition.
 constexpr bool TELEMETRY_ENABLED = true;
 constexpr uint32_t TELEMETRY_MS = 100;
+constexpr uint32_t DISCONNECT_MS = 250; // USB host gone this long = disconnect (Serial blips false on open)
 }

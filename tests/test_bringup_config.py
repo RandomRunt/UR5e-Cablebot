@@ -84,6 +84,13 @@ class BringupConfigTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'simulation only'):
                 self.load(path, robot_mode='real')
 
+    def test_fake_yolo_refused_with_real_robot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'real.yaml'
+            path.write_text(yaml.safe_dump({'bringup': {'ros__parameters': {'sim_fake_yolo': True}}}))
+            with self.assertRaisesRegex(ValueError, 'simulation only'):
+                self.load(path, robot_mode='real')
+
     def test_unknown_setting_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'bad.yaml'

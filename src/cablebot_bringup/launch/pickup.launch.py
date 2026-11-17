@@ -13,15 +13,19 @@ from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
 
 
+def defaults_or_cli(context, name, defaults):
+    return LaunchConfiguration(name, default=defaults[name]).perform(context).lower()
+
+
 def start(context):
     defaults = {
         'robot_mode': 'fake', 'robot_ip': '', 'robot_calibration': '',
         'launch_robot': 'true', 'launch_d435': 'true', 'launch_sim_camera': 'false',
         'launch_perception': 'true', 'launch_gripper': 'true', 'launch_mission': 'true',
-        'perception_backend': 'geometric',
         'simulation_scene': 'auto', 'end_effector_stub': 'false',
-        'end_effector': 'gripper', 'workcell': 'true', 'gripper_config': '', 'workcell_config': '',
+        'end_effector': 'gripper', 'workcell': 'true', 'static_port_box': 'true', 'gripper_config': '', 'workcell_config': '',
         'launch_rviz': 'true', 'sim_scene': '0.25,0.25,0.0,0.475,0.30,90.0', 'sim_cable_type': 'usb_a',
+        'sim_fake_yolo': 'false', 'perception_detector': 'geometric', 'yolo_python_path': '~/.local/share/cablebot_yolo',
         'd435_serial': '', 'd435_color_profile': '0,0,0', 'd435_depth_profile': '0,0,0',
         'gripper_mode': 'disabled', 'gripper_serial': '/dev/ttyACM0',
         'pickup_config': '', 'tcp_link': 'auto', 'execute': 'false',
@@ -54,21 +58,26 @@ def start(context):
     wanted = LaunchConfiguration('launch_sim_camera', default=defaults['launch_sim_camera']).perform(context)
     if mode == 'real' and wanted.lower() == 'true':
         raise ValueError('launch_sim_camera is simulation only; it cannot run with robot_mode:=real')
+    if mode == 'real' and defaults_or_cli(context, 'sim_fake_yolo', defaults) == 'true':
+        raise ValueError('sim_fake_yolo is simulation only; it cannot run with robot_mode:=real')
     # DeclareLaunchArgument preserves an already supplied command-line value.
     actions = [DeclareLaunchArgument(name, default_value=default) for name, default in defaults.items()]
     for group, filename, arguments in [
         ('robot', 'robot_sim', ['robot_mode', 'robot_ip', 'robot_calibration', 'launch_rviz', 'pickup_config', 'tcp_link', 'execute', 'scene_ready', 'simulation_scene', 'end_effector_stub',
-                              'end_effector', 'workcell', 'gripper_config', 'workcell_config',
+                              'end_effector', 'workcell', 'static_port_box', 'gripper_config', 'workcell_config',
                               'velocity_scale', 'headless_mode']),
         ('d435', 'd435', ['d435_serial', 'd435_color_profile', 'd435_depth_profile']),
-        ('sim_camera', 'sim_camera', ['sim_scene', 'sim_cable_type']),
-        ('perception', 'perception', ['pickup_config', 'perception_backend']),
+        ('sim_camera', 'sim_camera', ['sim_scene', 'sim_cable_type', 'sim_fake_yolo']),
+        ('perception', 'perception', ['pickup_config', 'perception_detector', 'yolo_python_path']),
         ('gripper', 'gripper', ['gripper_mode', 'gripper_serial', 'pickup_config']),
         ('mission', 'mission', ['pickup_config', 'pickup_orientation_calibrated', 'tcp_z_offset']),
     ]:
         forwarded = {name: LaunchConfiguration(name) for name in arguments}
         if group == 'mission':
             forwarded['mock'] = 'false'
+        if group == 'perception':
+            # The simulated YOLO stand-in replaces the real YOLO node.
+            forwarded['launch_yolo_node'] = 'false' if defaults_or_cli(context, 'sim_fake_yolo', defaults) == 'true' else 'true'
         actions.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(PathJoinSubstitution([
                 FindPackageShare('cablebot_bringup'), 'launch', filename + '.launch.py'])),

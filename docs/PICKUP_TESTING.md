@@ -87,6 +87,57 @@ source scripts/env.sh
 scripts/cablebot.sh pickup bringup_config:="$PWD/config/local/bringup.yaml"
 ```
 
+### YOLO perception (teammate's model, `vision/yolo` branch)
+
+`perception_detector: yolo` (set in `config/local/bringup.yaml`) runs the YOLO node
+(`yolo_detector`, the teammate's code with only its topics renamed to `/yolo/*`) next to
+`cable_pose_estimator`, which converts its camera-frame detections to the `base_link` topics the
+mission reads. YOLO gives the cable and port type and position; the depth image still gives the
+port box (or `depth_box: false`: the box from the two ports) and the plug direction. Watch
+`/yolo/debug_image` (RViz panel "YOLO detections", or `ros2 run rqt_image_view rqt_image_view`).
+
+What RViz shows: the green box, cable and port markers are live detections and disappear
+1 s after detection stops. With `static_port_box: false` (the local real config) there is no port
+box in the planning scene until the mission detects one, and the fixed `cable_pick`/`port_*`/`pc_*`
+frames are replaced by live `detected_cable`, `detected_port_box` and `detected_port_<type>` TF frames; the demo (`scripts/cablebot.sh demo`)
+needs `static_port_box:=true`. Every 5 s `cable_pose_estimator` logs what it processed and
+published, for example `YOLO detections in 0` (YOLO sees nothing) or `dropped for missing camera TF`.
+
+One-time install on each machine. ultralytics and CPU-only PyTorch go in a private folder that
+only the YOLO node uses, so ROS and the system Python are unchanged (about 850 MB):
+
+```bash
+curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py
+/usr/bin/python3 /tmp/get-pip.py --target ~/.local/share/pipboot   # only if python3 has no pip
+T=~/.local/share/cablebot_yolo
+PYTHONPATH=~/.local/share/pipboot /usr/bin/python3 -m pip install --no-cache-dir --target $T \
+  --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
+  torch torchvision "numpy<2"
+# --no-deps, or pip fetches the multi-GB CUDA PyTorch again:
+PYTHONPATH=~/.local/share/pipboot /usr/bin/python3 -m pip install --no-cache-dir --no-deps --target $T \
+  ultralytics ultralytics-thop tqdm polars
+```
+
+Simulation check of the YOLO path (the trained model does not detect rendered images, so a
+labelled ground-truth stand-in publishes `/yolo/*` instead):
+
+```bash
+scripts/cablebot.sh sim-run perception_detector:=yolo sim_fake_yolo:=true
+```
+
+### Force-guarded grasp (finger tips on the table)
+
+With `contact_descent: true` (all configs), `approach` stops `contact_start_height` (20 mm) above the
+expected table contact, takes the resting wrist force (UR5e `/force_torque_sensor_broadcaster/wrench`,
+force z), then descends slowly (`contact_velocity_scale` 0.005) until force z drops by
+`contact_force_threshold` (4 N; real rest noise about 0.3 N, a light press 10-15 N). It stops, backs off
+`contact_backoff` (1 mm) and grips there. Only the fingers may touch the `table` object during that
+descent (`/motion/table_contact`). It fails without gripping if there is no contact within
+`contact_search_depth` (8 mm) below the modelled table, or if contact comes more than
+`contact_early_margin` (6 mm) above it (a finger on the cable). The log shows
+`Finger tips on the table at TCP z ... (+/-x mm from the model)`. In simulation `sim_d435` stands in for
+the force sensor. First real trial: no cable, low speed slider, hand on the e-stop.
+
 ### Full mission on the real UR5e
 
 Nothing here has been run on the robot yet. In `config/local/bringup.yaml`, after measuring the plug and

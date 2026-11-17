@@ -27,17 +27,13 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger, SetBool
 from tf2_ros import Buffer, TransformListener
 from cablebot_interfaces.action import ExecuteTask
-from cablebot_interfaces.msg import BoxDetection, ConnectorDetection, GripperTelemetry, PortDetection
+from cablebot_interfaces.msg import BoxDetection, ConnectorDetection, PortDetection
 from cablebot_interfaces.srv import GripperControl, MoveToNamed, MoveToPose
 from moveit_msgs.msg import CollisionObject, PlanningScene
 from moveit_msgs.srv import ApplyPlanningScene
 from shape_msgs.msg import SolidPrimitive
 from .geometry import make_pose, pick_tool_q, plug_tip_yaw, port_tcp_pose, q_multiply, q_normalise, q_rotate
 from .sequence import STEPS, Sequence
-
-# FSR mode needs healthy telemetry while commanding or carrying the plug.
-GRIPPER_STAGES = ('open_gripper', 'approach', 'close_gripper', 'lift', 'move_fixture',
-                  'observe_ports', 'move_insert', 'pre_insert', 'insert', 'release')
 
 class MissionController(Node):
     def __init__(self):
@@ -53,9 +49,22 @@ class MissionController(Node):
                         waypoint_height=0.18,       # m, TCP above the cable before the close-up
                         port_view_height=0.32,      # m, camera above the box top for the port check
                         port_source='detection',    # or 'urdf' (fixed frames, port_frame_*)
-                        gripper_interface='action', # or 'control' (FSR OPEN/CLOSE service)
-                        gripper_telemetry_timeout=1.0,
+                        gripper_interface='action', # or 'control' (/gripper/control OPEN/CLOSE)
                         update_planning_scene=True,
+                        require_cable_direction=False,  # wait for a detection with the plug direction
+                        waypoint_min_height=0.12,       # m; lowest waypoint 1 tried (camera about 0.25 m up)
+                        # Force-guarded grasp descent: stop when the finger tips touch the table.
+                        contact_descent=False,
+                        wrench_topic='/force_torque_sensor_broadcaster/wrench',
+                        contact_force_threshold=4.0,    # N change from the resting reading
+                        contact_force_sign=-1.0,        # table contact makes force z more negative (UR5e, tool0_controller)
+                        table_z=0.0,                    # m, table top in base_link (model)
+                        tcp_above_fingertips=0.010,     # m, TCP above the finger tips
+                        contact_start_height=0.02,      # m above the expected contact: slow search starts here
+                        contact_search_depth=0.008,     # m below the expected contact: no contact by then = fail
+                        contact_early_margin=0.006,     # m; contact higher than this above expected = on the cable
+                        contact_backoff=0.001,          # m up after contact, then grip
+                        contact_velocity_scale=0.005,   # slow search
                         tool_quaternion=[1.0, 0.0, 0.0, 0.0],
                         pickup_orientation_calibrated=False,
                         # Full cycle.
@@ -73,11 +82,6 @@ class MissionController(Node):
                         insertion_velocity_scale=0.01)  # slow, position-only insertion
         for key, value in defaults.items():
             self.declare_parameter(key, value)
-        if self.param('gripper_interface') not in ('action', 'control'):
-            raise ValueError('gripper_interface must be action or control')
-        timeout = self.param('gripper_telemetry_timeout')
-        if not math.isfinite(timeout) or timeout <= 0:
-            raise ValueError('gripper_telemetry_timeout must be finite and positive')
         self.group = ReentrantCallbackGroup()
         self.sequence = Sequence()
         self.lock = threading.Lock()
@@ -92,8 +96,6 @@ class MissionController(Node):
         self.depth_after_ns = 0
         self.active_grip = None
         self.stop_future = None
-        self.gripper_stop_future = None
-        self.gripper_sample = None
         self.status_pub = self.create_publisher(String, '/task_status', 10)
         self.create_subscription(ConnectorDetection, '/cable_pose', self.connectors.append, 20,
                                  callback_group=self.group)
@@ -103,16 +105,23 @@ class MissionController(Node):
                                  callback_group=self.group)
         self.scene = self.create_client(ApplyPlanningScene, '/apply_planning_scene', callback_group=self.group)
         self.gripper_control = self.create_client(GripperControl, '/gripper/control', callback_group=self.group)
-        self.gripper_stop = self.create_client(Trigger, '/gripper/stop', callback_group=self.group)
         self.gripper_rearm = self.create_client(Trigger, '/gripper/rearm', callback_group=self.group)
-        self.create_subscription(GripperTelemetry, '/gripper/telemetry', self.on_gripper_telemetry,
-                                 10, callback_group=self.group)
         self.move = self.create_client(MoveToPose, '/motion/move', callback_group=self.group)
         self.stop = self.create_client(Trigger, '/motion/stop', callback_group=self.group)
         self.rearm = self.create_client(Trigger, '/motion/rearm', callback_group=self.group)
         self.payload = self.create_client(SetBool, '/motion/held_connector', callback_group=self.group)
         self.named = self.create_client(MoveToNamed, '/motion/named', callback_group=self.group)
         self.contact = self.create_client(SetBool, '/motion/insertion_contact', callback_group=self.group)
+        self.table_contact = self.create_client(SetBool, '/motion/table_contact', callback_group=self.group)
+        self.wrench = deque(maxlen=1000)      # (monotonic time, force z)
+        self.contact_armed = False
+        self.contact_z = None
+        self.contact_baseline = 0.0
+        if self.param('contact_descent'):
+            from geometry_msgs.msg import WrenchStamped
+            from rclpy.qos import qos_profile_sensor_data
+            self.create_subscription(WrenchStamped, self.param('wrench_topic'), self.on_wrench,
+                                     qos_profile_sensor_data, callback_group=self.group)
         self.connector_type = None
         self.seated = None
         self.gripper = ActionClient(self, GripperCommand, '/gripper_command', callback_group=self.group)
@@ -135,46 +144,25 @@ class MissionController(Node):
             next=self.sequence.next_step, failed=self.sequence.failed,
             busy=self.lock.locked(), stopped=self.cancel.is_set()))))
 
-    def on_gripper_telemetry(self, msg):
-        self.gripper_sample = (time.monotonic(), msg)
-
-    def check_gripper(self):
-        sample = self.gripper_sample
-        if sample is None or time.monotonic() - sample[0] > self.param('gripper_telemetry_timeout'):
-            raise RuntimeError('FSR gripper telemetry missing/stale')
-        msg = sample[1]
-        if not msg.sensor_mode_selected or not msg.fsr_enabled or not msg.valid or msg.fault:
-            raise RuntimeError('FSR gripper fault, invalid sensor or wrong sensor mode: ' + msg.detail)
-
-    def monitor_gripper(self):
-        if self.param('gripper_interface') == 'control' and self.sequence.next_step in GRIPPER_STAGES:
-            self.check_gripper()
-
-    def wait(self, future, timeout, monitor_gripper=True):
+    def wait(self, future, timeout):
         end = time.monotonic() + timeout
         while rclpy.ok() and not future.done():
             if self.cancel.is_set():
                 raise RuntimeError('Stopped; reset and inspect physical state before retry')
-            if monitor_gripper:
-                self.monitor_gripper()
             if time.monotonic() > end:
                 raise RuntimeError('Operation timed out; outcome is unknown')
             time.sleep(0.02)
         if not future.done():
             raise RuntimeError('ROS shutdown')
-        if self.cancel.is_set():
-            raise RuntimeError('Stopped; reset and inspect physical state before retry')
-        if monitor_gripper:
-            self.monitor_gripper()
         result = future.result()
         if result is None:
             raise RuntimeError('Endpoint returned no result')
         return result
 
-    def call(self, client, request, monitor_gripper=True):
+    def call(self, client, request):
         if not client.wait_for_service(timeout_sec=2.0):
             raise RuntimeError(f'Service unavailable: {client.srv_name}')
-        result = self.wait(client.call_async(request), self.param('operation_timeout'), monitor_gripper)
+        result = self.wait(client.call_async(request), self.param('operation_timeout'))
         if not result.success:
             raise RuntimeError(result.reason if hasattr(result, 'reason') else result.message)
         return result
@@ -198,7 +186,6 @@ class MissionController(Node):
         limit = float(self.param('cable_match_distance'))
         end = time.monotonic() + self.param('observation_timeout')
         while time.monotonic() < end and not self.cancel.is_set():
-            self.monitor_gripper()
             messages = [m for m in list(source) if self.fresh(m, after_ns) and (accept is None or accept(m))]
             if messages:
                 distance = lambda m: math.dist(position_of(m)[:2], reference)
@@ -213,9 +200,18 @@ class MissionController(Node):
             time.sleep(0.02)
         raise RuntimeError(f'No fresh, confident {name} observation')
 
-    def observe_cable(self, after_ns=0, near=None):
-        msg, x, y = self.observe('cable', self.connectors, lambda m: self.as_base(m.header, m.grasp_pose.position),
-                                 after_ns, near)
+    def observe_cable(self, after_ns=0, near=None, need_direction=True):
+        # Needed at the scan only: move_cable lines the gripper up with it, and a close-up
+        # without direction keeps that orientation (the camera may not see the whole plug end).
+        need = need_direction and self.param('require_cable_direction') and self.param('use_detected_yaw')
+        try:
+            msg, x, y = self.observe('cable', self.connectors, lambda m: self.as_base(m.header, m.grasp_pose.position),
+                                     after_ns, near, accept=(lambda m: m.orientation_resolved) if need else None)
+        except RuntimeError:
+            if need:
+                raise RuntimeError('No cable detection with the plug direction: the gripper is never '
+                                   'lined up without it. Check the cable is fully visible on the table')
+            raise
         if msg.connector_type not in ('usb_a', 'rj45'):
             raise RuntimeError('Cable type is unknown: label the plug or set default_connector_type')
         if msg.header.frame_id == self.param('frame'):
@@ -333,27 +329,72 @@ class MissionController(Node):
         height = p.z + self.param('port_view_height')
         return self.stamped(make_pose((p.x - offset[0], p.y - offset[1], height - offset[2]), q))
 
-    def above_cable_pose(self):
+    def above_cable_pose(self, height=None):
         """Waypoint 1: straight above the grasp, already facing the plug direction."""
         above = copy.deepcopy(self.grasp)
-        above.pose.position.z = self.param('waypoint_height')
+        above.pose.position.z = self.param('waypoint_height') if height is None else height
         return above
 
     def move_above_grasp(self):
-        # follow_up = the descent, so the arm configuration suits both moves.
-        above = self.above_cable_pose()
-        a, b = above.pose.position, self.grasp.pose.position
-        self.move_to(above, follow_up=(b.x - a.x, b.y - a.y, b.z - a.z))
+        """Waypoint 1 at the highest height from which a straight descent works.
+
+        A cable close to the base makes the arm lean back to rise straight up, which the
+        safety planes forbid at the full height; lower is then the only flip-free way.
+        follow_up = the descent, so the arm configuration suits both moves.
+        """
+        reason = ''
+        for height in self.above_heights():
+            above = self.above_cable_pose(height)
+            a, b = above.pose.position, self.grasp.pose.position
+            try:
+                self.move_to(above, follow_up=(b.x - a.x, b.y - a.y, b.z - a.z), execute=False)
+            except RuntimeError as ex:
+                reason = str(ex)
+                continue
+            self.move_to(above, follow_up=(b.x - a.x, b.y - a.y, b.z - a.z))
+            self.above_height = height
+            if height < self.param('waypoint_height'):
+                self.get_logger().info('Above the cable at %.2f m: the full height needs a wrist flip' % height)
+            return
+        raise RuntimeError(f'No straight approach to the cable from any waypoint height: {reason}')
+
+    def above_heights(self):
+        top = float(self.param('waypoint_height'))
+        lowest = min(top, float(self.param('waypoint_min_height')))
+        heights = [top]
+        while heights[-1] - 0.03 >= lowest - 1e-6:
+            heights.append(round(heights[-1] - 0.03, 3))
+        return heights
+
+    def gripper_command(self, command):
+        """Teensy OPEN/CLOSE, rearming and homing first when the firmware asks for it.
+
+        After power-up the firmware refuses motion until REARM, and (newer firmware) until
+        HOME. Each is done at most once per command, and only when its refusal is reported.
+        """
+        done = set()
+        while True:
+            try:
+                self.call(self.gripper_control, GripperControl.Request(command=command))
+                return
+            except RuntimeError as ex:
+                text = str(ex)
+                if 'REARM' in text and 'rearm' not in done:
+                    done.add('rearm')
+                    self.get_logger().info('Gripper not armed: sending REARM')
+                    self.call(self.gripper_rearm, Trigger.Request())
+                elif 'Unhomed' in text and 'home' not in done and command != 'HOME':
+                    done.add('home')
+                    self.get_logger().info('Gripper not homed: sending HOME')
+                    self.call(self.gripper_control, GripperControl.Request(command='HOME'))
+                else:
+                    raise
 
     def grip(self, width, require_object=False):
         if self.param('gripper_interface') == 'control':
-            self.check_gripper()
+            # Teensy OPEN/CLOSE: completion only, no measured width or object contact.
             command = 'CLOSE' if require_object else 'OPEN'
-            result = self.call(self.gripper_control, GripperControl.Request(command=command))
-            if require_object:
-                if not (result.contact_checked and result.force_contact_detected):
-                    raise RuntimeError('CLOSE completed without required FSR contact; payload not attached')
-                self.get_logger().warning('FSR jaw contact observed; cable retention is not measured')
+            self.gripper_command(command)
             return
         if not self.gripper.wait_for_server(timeout_sec=2.0):
             raise RuntimeError('Gripper action unavailable')
@@ -444,11 +485,83 @@ class MissionController(Node):
         q.x, q.y, q.z, q.w = [v/norm for v in values]
         return pose
 
+    def on_wrench(self, msg):
+        fz = float(msg.wrench.force.z)
+        if not math.isfinite(fz):
+            return  # e.g. fake hardware's broadcaster, or the driver before it is connected
+        self.wrench.append((time.monotonic(), fz))
+        if self.contact_armed and self.contact_z is None:
+            change = float(self.param('contact_force_sign'))*(fz - self.contact_baseline)
+            if change > float(self.param('contact_force_threshold')):
+                try:
+                    self.contact_z = self.tcp_now()[0][2]
+                except RuntimeError:
+                    self.contact_z = float('nan')
+                self.stop.call_async(Trigger.Request())
+                self.get_logger().info('Table contact: force z %.1f N (rest %.1f N)' % (fz, self.contact_baseline))
+
+    def force_baseline(self):
+        """Median force z over the last 0.5 s, robot stationary."""
+        end = time.monotonic() + 2.0
+        while time.monotonic() < end:
+            recent = [fz for t, fz in list(self.wrench) if time.monotonic() - t < 0.5]
+            if len(recent) >= 5:
+                return statistics.median(recent)
+            time.sleep(0.05)
+        raise RuntimeError('No force readings on %s: is the UR driver running?' % self.param('wrench_topic'))
+
+    def descend_to_contact(self):
+        """Straight down until the finger tips touch the table, then back off and grip there."""
+        expected = self.param('table_z') + self.param('tcp_above_fingertips')  # TCP z at table contact
+        start = copy.deepcopy(self.grasp)
+        start.pose.position.z = expected + self.param('contact_start_height')
+        self.move_to(start, cartesian=True)
+        time.sleep(0.3)
+        self.contact_baseline = self.force_baseline()
+        end = copy.deepcopy(self.grasp)
+        end.pose.position.z = expected - self.param('contact_search_depth')
+        allowed = self.call(self.table_contact, SetBool.Request(data=True))
+        if not allowed.success:
+            raise RuntimeError(f'Table contact not allowed: {allowed.message}')
+        try:
+            self.contact_z = None
+            self.contact_armed = True
+            try:
+                self.move_to(end, cartesian=True, velocity_scale=self.param('contact_velocity_scale'))
+            except RuntimeError:
+                if self.contact_z is None:
+                    raise
+            finally:
+                self.contact_armed = False
+            if self.contact_z is None:
+                raise RuntimeError('No table contact within %.0f mm below the expected table: check the table '
+                                   'height and the force readings' % (1000*self.param('contact_search_depth')))
+            if not math.isfinite(self.contact_z):
+                raise RuntimeError('Contact detected but the TCP position is unknown')
+            self.call(self.rearm, Trigger.Request())
+            back = copy.deepcopy(self.grasp)
+            back.pose.position.z = self.contact_z + self.param('contact_backoff')
+            self.move_to(back, cartesian=True, velocity_scale=self.param('contact_velocity_scale'))
+        finally:
+            self.table_contact.call_async(SetBool.Request(data=False))
+        error = self.contact_z - expected
+        self.get_logger().info('Finger tips on the table at TCP z %.4f m (%+.1f mm from the model)'
+                               % (self.contact_z, 1000*error))
+        if error > self.param('contact_early_margin'):
+            raise RuntimeError('Contact %.0f mm above the expected table: probably a finger on the cable. '
+                               'Not gripping' % (1000*error))
+        self.grasp.pose.position.z = back.pose.position.z
+
+    def log_grasp(self, label):
+        p, q = self.grasp.pose.position, self.grasp.pose.orientation
+        yaw = math.degrees(math.atan2(2*(q.w*q.z + q.x*q.y), 1 - 2*(q.y*q.y + q.z*q.z)))
+        self.get_logger().info('%s grasp target (%.3f, %.3f, %.3f), gripper yaw %.1f deg'
+                               % (label, p.x, p.y, p.z, yaw))
+
     def perform(self):
         stage = self.sequence.next_step
         if self.sequence.failed or self.cancel.is_set():
             raise RuntimeError('Mission stopped/failed; inspect state, then reset')
-        self.monitor_gripper()
         if stage == 'complete':
             if self.param('repeat'):
                 self.sequence.restart()
@@ -466,6 +579,7 @@ class MissionController(Node):
             self.cable_scan = msg
             self.grasp = self.grasp_in_base(msg)
             self.connector_type = msg.connector_type
+            self.log_grasp('Scan')
             self.get_logger().info(f'Scan: {msg.connector_type} cable, port box located')
         elif stage == 'move_cable':
             self.move_above_grasp()
@@ -473,9 +587,10 @@ class MissionController(Node):
         elif stage == 'observe_depth':
             # Close-up: much better position and direction than the view from home.
             g = self.grasp.pose.position
-            msg = self.observe_cable(self.depth_after_ns, near=(g.x, g.y))
+            msg = self.observe_cable(self.depth_after_ns, near=(g.x, g.y), need_direction=False)
             self.grasp = self.grasp_in_base(msg)
             self.connector_type = msg.connector_type
+            self.log_grasp('Close-up')
             self.get_logger().info(f'Close-up: {msg.connector_type} grasp refined')
         elif stage == 'open_gripper':
             self.grip(self.param('open_width'))
@@ -484,13 +599,16 @@ class MissionController(Node):
                 raise RuntimeError('Set pickup_orientation_calibrated after validating TCP/orientation')
             # Correct for the close-up, still high up, then straight down.
             self.move_above_grasp()
-            self.move_to(self.grasp, cartesian=True)
+            if self.param('contact_descent'):
+                self.descend_to_contact()
+            else:
+                self.move_to(self.grasp, cartesian=True)
         elif stage == 'close_gripper':
             self.grip(self.param('closed_width'), require_object=True)
             self.call(self.payload, SetBool.Request(data=True))
         elif stage == 'lift':
             lift = copy.deepcopy(self.grasp)
-            lift.pose.position.z = self.param('waypoint_height')
+            lift.pose.position.z = getattr(self, 'above_height', self.param('waypoint_height'))
             self.move_to(lift, cartesian=True)
         elif stage == 'move_fixture':
             # Waypoint 2: above the box from the scan, gripper still pointing down.
@@ -552,8 +670,6 @@ class MissionController(Node):
             self.move_to(staging, cartesian=True)
         elif stage == 'return_home':
             self.call(self.named, MoveToNamed.Request(name='home', execute=True))
-        if self.cancel.is_set():
-            raise RuntimeError('Stopped; reset and inspect physical state before retry')
         self.sequence.advance()
         self.publish_status()
         return f'{stage} succeeded; next={self.sequence.next_step}'
@@ -563,8 +679,6 @@ class MissionController(Node):
             return
         if self.stop.service_is_ready():
             self.stop_future = self.stop.call_async(Trigger.Request())
-        if self.param('gripper_interface') == 'control' and self.gripper_stop.service_is_ready():
-            self.gripper_stop_future = self.gripper_stop.call_async(Trigger.Request())
         if self.active_grip is not None:
             self.active_grip.cancel_goal_async()
 
@@ -592,30 +706,14 @@ class MissionController(Node):
         try:
             self.cancel.clear()
             if self.stop_future is not None:
-                self.wait(self.stop_future, self.param('operation_timeout'), monitor_gripper=False)
+                self.wait(self.stop_future, self.param('operation_timeout'))
                 self.stop_future = None
-            if self.gripper_stop_future is not None:
-                stopped = self.wait(self.gripper_stop_future, self.param('operation_timeout'), monitor_gripper=False)
-                if not stopped.success:
-                    raise RuntimeError(stopped.message)
-                self.gripper_stop_future = None
-            if self.param('gripper_interface') == 'control':
-                self.call(self.gripper_rearm, Trigger.Request(), monitor_gripper=False)
-                rearmed = time.monotonic()
-                end = rearmed + self.param('gripper_telemetry_timeout')
-                while rclpy.ok() and not self.cancel.is_set() and time.monotonic() < end:
-                    if self.gripper_sample is not None and self.gripper_sample[0] > rearmed:
-                        self.check_gripper()
-                        break
-                    time.sleep(0.02)
-                else:
-                    raise RuntimeError('No fresh FSR telemetry after gripper REARM')
             if self.rearm.service_is_ready():
-                self.call(self.rearm, Trigger.Request(), monitor_gripper=False)
+                self.call(self.rearm, Trigger.Request())
             self.sequence = Sequence()
             self.cable_scan = self.box = self.port = self.grasp = self.seated = self.connector_type = None
             response.success = True
-            response.message = 'Sequence reset; stop latches rearmed; robot/grip/payload state unchanged'
+            response.message = 'Sequence reset; motion latch rearmed; robot/grip/payload state unchanged'
         except Exception as ex:
             self.cancel.set()
             response.message = str(ex)

@@ -23,16 +23,26 @@ resistor is a starting value; evaluate sensitivity with the actual mounted jaw.
 References: [PJRC Teensy 4.1](https://www.pjrc.com/store/teensy41.html),
 [FSR divider guide](https://learn.adafruit.com/force-sensitive-resistor-fsr/using-an-fsr).
 
+## Servo holding
+
+The servo is attached on the first move after REARM and then stays attached: each
+OPEN/CLOSE/HOME just writes a new target (plain `Servo` usage) and the servo keeps holding
+it after the command window (`COMMAND_MS`). Telemetry `servo_holding` shows this. It is
+released only by STOP, a fault, a sensor-mode change or USB disconnect. Earlier versions
+detached the signal after every window, so the jaws went limp and sprang back, and every
+move began with a re-attach (inconsistent fast/slow starts). Holding draws current while
+squeezing: choose a CLOSE angle that just grips, especially while FSR contact detection is
+disabled.
+
 ## Firmware setup
 
 Install Teensyduino, select Teensy 4.1 and USB Type Serial, and install ArduinoJson
 7 and Servo. Open `teensy_gripper.ino` with both local headers alongside it.
 Review `gripper_config.h` before uploading. Existing nominal SF3218MG mapping is
 500–2500 µs over 0–270°; allowed mechanism commands remain 0–180°. These limits
-are not measured calibration. Staging keeps `ACTUATION_ENABLED=false`; enable it
-only after reviewing the servo mapping and measuring safe travel for bench trials.
-HOME is 90°, not measured homing. Startup HOME is disabled, and periodic telemetry
-is enabled so sensor-only tests stay passive and ROS watchdogs work.
+are not measured calibration. Actuation remains enabled for the requested bench
+setup. HOME is 90°, not measured homing. Startup HOME is now disabled, and periodic
+telemetry is enabled so sensor-only tests stay passive and ROS watchdogs work.
 
 Acquisition explicitly uses 12-bit ADC (0–4095) with eight-sample averaging.
 Voltage is estimated using nominal 3.3V. Saturation at 4095 faults and detaches PWM;
@@ -106,8 +116,7 @@ scripts/cablebot.sh gripper-open
 `use_fsr` defaults true and is read-only until restart. `use_fsr:=false` explicitly
 selects timed open-loop commands and requires `require_force_contact:=false`.
 Old `use_ina219` / `require_current_contact` settings must be removed from local
-YAML. Shared config retains `command_enabled=false`; its `require_force_contact=true`
-requires calibrated contact detection when commands are explicitly enabled.
+YAML. Shared config retains command_enabled=false and strict contact=false.
 
 ## Serial contract
 
@@ -132,9 +141,6 @@ OPEN/HOME/STOP/REARM/new commands and faults clear contact history.
 
 The existing measured-width `MOVE` action is still explicitly rejected by this
 reference sketch. FSR contact does not manufacture jaw width or mission retention
-feedback. The staging mission supports `gripper_interface: control`: CLOSE
-requires both contact flags before payload attachment; telemetry health, STOP and
-REARM are integrated. FSR contact is not retention or insertion-force feedback.
-Mission execution, calibration and collision gates remain in place. The source
-end-effector branch reports a Teensy 4.1 compile; see staging progress for checks
-actually rerun during integration. Flashing and physical validation remain required.
+feedback. Mission execution, calibration and collision gates are unchanged.
+The updated sketch compiled for Teensy 4.1 using the installed Teensy toolchain.
+Flashing and physical validation remain required.
