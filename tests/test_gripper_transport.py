@@ -47,6 +47,27 @@ class TransportTest(unittest.TestCase):
         self.assertTrue(reply['completed'])
         self.assertEqual(len(self.telemetry), 2)
 
+    def test_sensor_selection_and_legacy_rejection(self):
+        for enabled in (True, False):
+            for response_mode in ('matching', 'legacy', 'opposite', 'failure'):
+                def device():
+                    command = json.loads(os.read(self.master, 4096))
+                    self.assertEqual(command['cmd'], 'SET_SENSOR_MODE')
+                    self.assertIs(command['use_fsr'], enabled)
+                    reply = dict(id=command['id'], ok=response_mode!='failure', completed=True)
+                    if response_mode != 'legacy':
+                        reply.update(sensor_mode_selected=True,
+                                     fsr_enabled=not enabled if response_mode=='opposite' else enabled)
+                    os.write(self.master, (json.dumps(reply)+'\n').encode())
+                worker = threading.Thread(target=device); worker.start()
+                if response_mode != 'matching':
+                    with self.assertRaisesRegex(RuntimeError, 'Sensor-mode selection failed'):
+                        self.transport.select_sensor_mode(enabled, 1)
+                else:
+                    reply = self.transport.select_sensor_mode(enabled, 1)
+                    self.assertIs(reply['fsr_enabled'], enabled)
+                worker.join()
+
     def test_timeout_cancel_and_stop_id(self):
         with self.assertRaisesRegex(RuntimeError, 'timeout'):
             self.transport.request(dict(cmd='HOME'), 0.03)

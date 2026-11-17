@@ -43,5 +43,5 @@ def start(context):
                                  '(docs/PICKUP_TESTING.md) or pass yolo_python_path:= (empty for system-wide)')
             env['PYTHONPATH'] = path + os.pathsep + os.environ.get('PYTHONPATH', '')
         actions.append(Node(package='cablebot_perception', executable='yolo_detector', output='screen',
-                            additional_env=env))
+                            parameters=files, additional_env=env))
     return actions

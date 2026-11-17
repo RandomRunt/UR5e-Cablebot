@@ -59,10 +59,10 @@ def _get_model():
 
     return _MODEL
 
-def run_yolo(rgb):
-    """Run YOLO once for the current RGB frame."""
+def run_yolo(rgb, conf=0.35):
+    """Run YOLO once for the current RGB frame; detections below conf are dropped."""
     model = _get_model()
-    return model(rgb, device="cpu", conf=0.35, verbose=False)[0]
+    return model(rgb, device="cpu", conf=conf, verbose=False)[0]
 
 
 def detect_connector(rgb, depth_m, intrinsics, min_area=100.0, yolo_result=None):

@@ -37,6 +37,8 @@
 //   /motion/stop, /motion/rearm, /motion/held_connector
 //   /motion/insertion_contact  allow ONLY held_connector <-> insertion_contact_objects
 //                              (e.g. backplate) so the plug may enter the port
+//   /motion/table_contact      allow ONLY table_contact_links <-> table_contact_objects
+//                              (finger tips vs table) for a force-guarded descent
 // Execution requires execution_enabled AND scene_ready; plan-only otherwise.
 class MotionController : public rclcpp::Node {
  public:
@@ -84,9 +86,11 @@ class MotionController : public rclcpp::Node {
     offset_ = param<std::vector<double>>("payload_offset", {0.0, 0.0, 0.03});
     auto touch = param<std::vector<std::string>>("touch_links", {tcp_});
     contact_objects_ = param<std::vector<std::string>>("insertion_contact_objects", {"backplate", "pc_case"});
+    table_links_ = param<std::vector<std::string>>("table_contact_links", {"gripper_jaws_link"});
+    table_objects_ = param<std::vector<std::string>>("table_contact_objects", {"table"});
     for (const auto &name : param<std::vector<std::string>>("named_target_names", {"home"}))
       named_[name] = param<std::vector<double>>("named_targets." + name,
-          name == "home" ? std::vector<double>{-0.0152, -1.2163, -0.0215, -0.332, -1.5706, -0.0775}
+          name == "home" ? std::vector<double>{-0.0052, -1.3671, 0.9458, -1.1493, -1.5727, -0.0086}
                          : std::vector<double>{});
     for (double s : {speed_, accel_, cartesian_speed_})
       if (!(s > 0 && s <= 1)) throw std::runtime_error("Motion scaling must be in (0, 1]");
@@ -335,24 +339,22 @@ class MotionController : public rclcpp::Node {
       std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
       if (!lock.owns_lock()) { res->message = "Motion busy"; return; }
       try {
-        // Full ACM round trip: a diff with ACM entries replaces MoveIt's matrix.
-        if (!scene_client_->wait_for_service(std::chrono::seconds(2)))
-          throw std::runtime_error("/get_planning_scene unavailable");
-        auto request = std::make_shared<moveit_msgs::srv::GetPlanningScene::Request>();
-        request->components.components = moveit_msgs::msg::PlanningSceneComponents::ALLOWED_COLLISION_MATRIX;
-        auto future = scene_client_->async_send_request(request);
-        if (future.wait_for(std::chrono::seconds(3)) != std::future_status::ready)
-          throw std::runtime_error("Planning scene request timed out");
-        collision_detection::AllowedCollisionMatrix acm(future.get()->scene.allowed_collision_matrix);
-        for (const auto &object : contact_objects_) acm.setEntry("held_connector", object, req->data);
-        moveit_msgs::msg::PlanningScene diff;
-        diff.is_diff = true;
-        diff.robot_state.is_diff = true;
-        acm.getMessage(diff.allowed_collision_matrix);
-        if (!scene_.applyPlanningScene(diff)) throw std::runtime_error("Scene update failed");
+        setContact({"held_connector"}, contact_objects_, req->data);
         res->success = true;
         res->message = std::string(req->data ? "Allowed" : "Revoked") +
                        " held_connector contact with insertion objects; all other checks unchanged";
+      } catch (const std::exception &e) {
+        res->message = e.what();
+      }
+    }, rmw_qos_profile_services_default, stop_group_);
+    table_contact_ = create_service<std_srvs::srv::SetBool>("/motion/table_contact", [this](std_srvs::srv::SetBool::Request::SharedPtr req, std_srvs::srv::SetBool::Response::SharedPtr res) {
+      std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+      if (!lock.owns_lock()) { res->message = "Motion busy"; return; }
+      try {
+        setContact(table_links_, table_objects_, req->data);
+        res->success = true;
+        res->message = std::string(req->data ? "Allowed" : "Revoked") +
+                       " finger-tip contact with the table; all other checks unchanged";
       } catch (const std::exception &e) {
         res->message = e.what();
       }
@@ -361,6 +363,25 @@ class MotionController : public rclcpp::Node {
                 planner_id_.c_str(), tcp_.c_str(), enabled_ ? "enabled" : "disabled");
   }
  private:
+  // Allow (or revoke) collisions between each of `links` and each of `objects` only.
+  // Full ACM round trip: a diff with ACM entries replaces MoveIt's matrix.
+  void setContact(const std::vector<std::string> &links, const std::vector<std::string> &objects, bool allow) {
+    if (!scene_client_->wait_for_service(std::chrono::seconds(2)))
+      throw std::runtime_error("/get_planning_scene unavailable");
+    auto request = std::make_shared<moveit_msgs::srv::GetPlanningScene::Request>();
+    request->components.components = moveit_msgs::msg::PlanningSceneComponents::ALLOWED_COLLISION_MATRIX;
+    auto future = scene_client_->async_send_request(request);
+    if (future.wait_for(std::chrono::seconds(3)) != std::future_status::ready)
+      throw std::runtime_error("Planning scene request timed out");
+    collision_detection::AllowedCollisionMatrix acm(future.get()->scene.allowed_collision_matrix);
+    for (const auto &link : links)
+      for (const auto &object : objects) acm.setEntry(link, object, allow);
+    moveit_msgs::msg::PlanningScene diff;
+    diff.is_diff = true;
+    diff.robot_state.is_diff = true;
+    acm.getMessage(diff.allowed_collision_matrix);
+    if (!scene_.applyPlanningScene(diff)) throw std::runtime_error("Scene update failed");
+  }
   void useOmpl() {
     move_->setPlanningPipelineId(ompl_pipeline_);
     move_->setPlannerId(planner_id_);
@@ -743,7 +764,7 @@ class MotionController : public rclcpp::Node {
   std::mutex mutex_;
   std::string frame_, tcp_, group_name_, planner_id_, ptp_pipeline_, ptp_planner_, ompl_pipeline_;
   std::vector<double> dims_, offset_;
-  std::vector<std::string> touch_, required_objects_, contact_objects_;
+  std::vector<std::string> touch_, required_objects_, contact_objects_, table_links_, table_objects_;
   std::map<std::string, std::vector<double>> named_;
   std::unique_ptr<moveit::planning_interface::MoveGroupInterface> move_;
   moveit::planning_interface::PlanningSceneInterface scene_;
@@ -756,7 +777,7 @@ class MotionController : public rclcpp::Node {
   rclcpp::Service<Move>::SharedPtr service_;
   rclcpp::Service<Named>::SharedPtr named_service_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr stop_, rearm_;
-  rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr payload_, contact_;
+  rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr payload_, contact_, table_contact_;
 };
 int main(int argc, char **argv) {
   rclcpp::init(argc, argv);

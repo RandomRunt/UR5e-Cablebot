@@ -25,7 +25,7 @@ class CablePoseEstimator(Node):
         defaults = dict(rgb_topic='/camera/camera/color/image_raw',
                         depth_topic='/camera/camera/aligned_depth_to_color/image_raw',
                         camera_info_topic='/camera/camera/color/camera_info',
-                        enable_port_detection=True, cable_topic='/yolo/cable_pose',
+                        enable_port_detection=True, min_confidence=0.5, cable_topic='/yolo/cable_pose',
                         port_topic='/yolo/port_pose', debug_topic='/yolo/debug_image', min_depth=0.2, max_depth=1.5,
                         detection_mode='markers', black_max_value=65, min_area=100.0)
         for key, value in defaults.items(): self.declare_parameter(key, value)
@@ -98,7 +98,7 @@ class CablePoseEstimator(Node):
 
         yolo_result = None
         if mode != 'black' or self.get_parameter('enable_port_detection').value:
-            yolo_result = run_yolo(image)
+            yolo_result = run_yolo(image, float(self.get_parameter('min_confidence').value))
 
 
 
@@ -115,7 +115,7 @@ class CablePoseEstimator(Node):
             out.header = rgb.header
             out.connector_id = 'cable_1'
             out.connector_type = found['kind']
-            out.confidence = 0.5 if mode == 'black' else 1.0
+            out.confidence = 0.5 if mode == 'black' else float(found['confidence'])
             out.orientation_resolved = False  # Fixed pickup policy, not estimated mating roll.
             for pose in (out.connector_pose, out.grasp_pose):
                 pose.position.x, pose.position.y, pose.position.z = found['xyz']

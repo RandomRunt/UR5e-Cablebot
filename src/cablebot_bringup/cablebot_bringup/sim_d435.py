@@ -10,7 +10,7 @@ import math
 import numpy as np
 import rclpy
 from cv_bridge import CvBridge
-from geometry_msgs.msg import TransformStamped
+from geometry_msgs.msg import TransformStamped, WrenchStamped
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
@@ -41,6 +41,9 @@ class SimD435(Node):
         # Stand-in for the YOLO node: ground truth on /yolo/* in the optical frame, so the
         # bridge, frames and mission can be tested without the trained model.
         self.declare_parameter('fake_yolo', False)
+        # Stand-in for the UR5e wrist force sensor: force z drops when the finger tips press
+        # below the table (rest about -1.2 N, -3 N per mm), like the real readings.
+        self.declare_parameter('fake_wrench', True)
         cx, cy, cyaw, bx, by, byaw = parse_scene(self.get_parameter('scene').value)
         cyaw = math.radians(cyaw)
         kind = self.get_parameter('cable_type').value
@@ -70,6 +73,9 @@ class SimD435(Node):
         self.plug_centre = (cx - 0.012*math.cos(cyaw), cy - 0.012*math.sin(cyaw), 0.006)
         self.kind = kind
         self.timer = self.create_timer(1.0/float(self.get_parameter('rate').value), self.publish)
+        if bool(self.get_parameter('fake_wrench').value):
+            self.wrench = self.create_publisher(WrenchStamped, '/force_torque_sensor_broadcaster/wrench', 10)
+            self.create_timer(0.01, self.publish_wrench)
         self.get_logger().warning('SIMULATED D435: rendered images, not a real camera')
 
     def publish(self):
@@ -131,6 +137,17 @@ class SimD435(Node):
             msg.pose.position.x, msg.pose.position.y, msg.pose.position.z = map(float, local)
             msg.pose.orientation.w = 1.0
             self.yolo_port.publish(msg)
+
+    def publish_wrench(self):
+        try:
+            tcp = self.tf.lookup_transform('base_link', 'gripper_tcp', Time()).transform.translation
+        except Exception:
+            return
+        press = max(0.0, 0.0 - (tcp.z - 0.010))   # finger tips 10 mm below the TCP, table top at z 0
+        msg = WrenchStamped()
+        msg.header.stamp, msg.header.frame_id = self.get_clock().now().to_msg(), 'tool0_controller'
+        msg.wrench.force.z = -1.2 - 3000.0*press + float(np.random.normal(0.0, 0.15))
+        self.wrench.publish(msg)
 
 
 def main(args=None):

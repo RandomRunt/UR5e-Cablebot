@@ -116,6 +116,19 @@ labelled ground-truth stand-in publishes `/yolo/*` instead):
 scripts/cablebot.sh sim-run perception_detector:=yolo sim_fake_yolo:=true
 ```
 
+### Force-guarded grasp (finger tips on the table)
+
+With `contact_descent: true` (all configs), `approach` stops `contact_start_height` (20 mm) above the
+expected table contact, takes the resting wrist force (UR5e `/force_torque_sensor_broadcaster/wrench`,
+force z), then descends slowly (`contact_velocity_scale` 0.005) until force z drops by
+`contact_force_threshold` (4 N; real rest noise about 0.3 N, a light press 10-15 N). It stops, backs off
+`contact_backoff` (1 mm) and grips there. Only the fingers may touch the `table` object during that
+descent (`/motion/table_contact`). It fails without gripping if there is no contact within
+`contact_search_depth` (8 mm) below the modelled table, or if contact comes more than
+`contact_early_margin` (6 mm) above it (a finger on the cable). The log shows
+`Finger tips on the table at TCP z ... (+/-x mm from the model)`. In simulation `sim_d435` stands in for
+the force sensor. First real trial: no cable, low speed slider, hand on the e-stop.
+
 ### Full mission on the real UR5e
 
 Nothing here has been run on the robot yet. In `config/local/bringup.yaml`, after measuring the plug and

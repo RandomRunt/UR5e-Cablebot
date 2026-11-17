@@ -57,6 +57,11 @@ cable_pose_estimator:
     # YOLO ports (use if the depth-based box is unreliable on the real table).
     depth_box: true
 
+
+yolo_detector:
+  ros__parameters:
+    min_confidence: 0.5          # YOLO detections (cables and ports) below this are ignored
+
 mission_controller:
   ros__parameters:
     open_width: 0.04
@@ -65,6 +70,9 @@ mission_controller:
     tool_quaternion: [0.0, 1.0, 0.0, 0.0]  # fallback without TCP TF: gripper as at home
     use_detected_yaw: true        # turn the gripper to the detected plug direction
     require_cable_direction: true  # never approach without the plug direction (no detection = clear failure)
+    contact_descent: true          # stop the grasp descent when the finger tips touch the table (wrist force)
+    contact_force_threshold: 4.0   # N change from the resting reading (rest noise about 0.3 N; light press 10-15 N)
+    contact_backoff: 0.001         # m up after contact, then grip
     grasp_min_tcp_height: 0.014   # m; finger tips are 0.010 below the TCP: keep them 4 mm off the table
     operation_timeout: 180.0      # s; the pendant speed slider stretches real moves
     observation_timeout: 8.0
@@ -115,10 +123,10 @@ motion_controller:
     ik_timeout: 0.5
     cartesian_velocity_scale: 0.03  # slower for alignment/insertion
     # Named joint targets for /motion/named (radians, UR joint order).
-    # Home = the team's scan pose (2026-11-04): [-0.87, -69.69, -1.23, -19.02, -89.99, -4.44]
-    # deg, flange about [0.378, 0.127, 0.831] m, tool down, D435 looking at the table.
+    # Home = the team's scan pose (2026-11-17): [-0.30, -78.33, 54.19, -65.85, -90.11, -0.49]
+    # deg; pendant (129.09, -544.44, 200.00) mm = flange about [0.544, 0.130, 0.640] m, tool down.
     named_target_names: [home]
-    named_targets.home: [-0.0152, -1.2163, -0.0215, -0.3320, -1.5706, -0.0775]
+    named_targets.home: [-0.0052, -1.3671, 0.9458, -1.1493, -1.5727, -0.0086]
     payload_geometry_configured: false
     # Held-connector box in the TCP frame (plug body + tip, tip along -x).
     # Placeholder USB-A plug: measure before enabling on the real robot.
@@ -133,4 +141,9 @@ gripper_controller:
     max_width: 0.05
     timeout: 3.0
     command_enabled: false  # High-level OPEN/CLOSE/HOME bench service
+    open_angle_deg: 130.0  # measured jaw open (team, 2026-11-17)
+    use_fsr: true  # Sent to Teensy at serial startup; restart node to change
+    require_force_contact: false  # CLOSE requires MCU heuristic evidence when enabled
+    close_angle_deg: 60.0   # measured jaw close (team, 2026-11-17)
+    # HOME is fixed at 90 degrees in firmware.
     telemetry_timeout: 1.0
