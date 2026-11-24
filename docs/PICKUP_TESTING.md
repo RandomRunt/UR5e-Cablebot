@@ -121,13 +121,38 @@ scripts/cablebot.sh sim-run perception_detector:=yolo sim_fake_yolo:=true
 With `contact_descent: true` (all configs), `approach` stops `contact_start_height` (20 mm) above the
 expected table contact, takes the resting wrist force (UR5e `/force_torque_sensor_broadcaster/wrench`,
 force z), then descends slowly (`contact_velocity_scale` 0.005) until force z drops by
-`contact_force_threshold` (4 N; real rest noise about 0.3 N, a light press 10-15 N). It stops, backs off
-`contact_backoff` (1 mm) and grips there. Only the fingers may touch the `table` object during that
+`contact_force_threshold` (4 N; real rest noise about 0.3 N, a light press 10-15 N). It stops as soon as
+the force changes and grips right there, with no further motion (`contact_backoff` 0; set it in metres to lift
+slightly before gripping). Only the fingers may touch the `table` object during that
 descent (`/motion/table_contact`). It fails without gripping if there is no contact within
 `contact_search_depth` (8 mm) below the modelled table, or if contact comes more than
 `contact_early_margin` (6 mm) above it (a finger on the cable). The log shows
 `Finger tips on the table at TCP z ... (+/-x mm from the model)`. In simulation `sim_d435` stands in for
 the force sensor. First real trial: no cable, low speed slider, hand on the e-stop.
+
+### Stage retries
+
+If a mission stage fails, the mission controller tries it again up to `stage_retries` times (3, so 4
+attempts in total, `retry_delay` 1 s apart, motion latch rearmed before each retry), both in
+`sim-run`/`real-run` and with `next`. Each retry shows as `stage: '<stage> (retry n/3: <reason>)'`.
+After the last attempt the mission fails with `<stage> failed after 4 attempts: <reason>`. There is
+no retry after `/mission/stop`, a cancel or Ctrl-C. A retry repeats the stage from where the robot
+is: for example a failed `insert` descends again from where it stopped. Set `stage_retries: 0` to
+fail on the first error.
+
+### Insertion offset and plug orientation
+
+The mission logs `<type> port at (...), insertion target (...)` and `Inserting <type> from the far|robot side`.
+
+- Offset: if the plug tip arrives beside the opening, measure the gap from the tip to the
+  opening centre in `base_link` (x away from the robot, y to its left) and set
+  `mission_controller: port_offset: [dx, dy]` (metres). It applies to every port.
+- Orientation: the plug's keying (USB tongue, RJ45 latch) is not detected. The mission inserts
+  from the far side of the port. If a plug type arrives the wrong way round, set
+  `port_flip_<type>: true` (it then comes from the robot side). Keying also depends on how the
+  cable lies on the table (latch up or down), so lay each cable the same way every time.
+- `port_reverse_fallback` (default false): when the chosen side cannot be reached, the
+  mission fails instead of quietly turning the plug 180 deg. Move the box, or set it true.
 
 ### Full mission on the real UR5e
 
