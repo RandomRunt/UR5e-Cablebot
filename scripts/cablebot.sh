@@ -36,7 +36,7 @@ case "$command_name" in
   capture) exec ros2 launch cablebot_bringup capture.launch.py "$@" ;;
   record) exec "$CABLEBOT_ROOT/scripts/record_session.sh" "$@" ;;
   pickup) exec ros2 launch cablebot_bringup pickup.launch.py "$@" ;;
-  web) exec ros2 launch cablebot_bringup web.launch.py "$@" ;;
+  web) export CABLEBOT_ROOT; exec ros2 launch cablebot_bringup web.launch.py "$@" ;;
   mock) exec ros2 launch cablebot_bringup mock_mission.launch.py "$@" ;;
   mission) exec ros2 launch cablebot_bringup mission.launch.py mock:=false "$@" ;;
   next|reset|stop) exec ros2 service call "/mission/$command_name" std_srvs/srv/Trigger '{}' ;;

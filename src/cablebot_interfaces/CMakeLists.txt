@@ -16,6 +16,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/VerifyConnection.srv"
   "srv/MoveToPose.srv"
   "srv/MoveToNamed.srv"
+  "srv/StartSession.srv"
   DEPENDENCIES geometry_msgs std_msgs
 )
 ament_export_dependencies(rosidl_default_runtime)

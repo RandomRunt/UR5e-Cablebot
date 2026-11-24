@@ -34,6 +34,9 @@ def start(context):
              output='screen', parameters=[{'port': int(value('rosbridge_port')), 'address': HOST}]),
         Node(package='web_video_server', executable='web_video_server', name='web_video_server',
              output='screen', parameters=[{'port': int(value('video_port')), 'address': HOST}]),
+        # Starts/stops the sim or real robot session from the page (cablebot.sh web exports CABLEBOT_ROOT).
+        Node(package='cablebot_bringup', executable='launch_manager', name='launch_manager', output='screen',
+             parameters=[{'display': value('display'), 'root': os.environ.get('CABLEBOT_ROOT', '')}]),
         ExecuteProcess(name='dashboard_http', output='screen',
                        cmd=['python3', '-m', 'http.server', value('port'), '--bind', HOST, '--directory', web_root]),
         LogInfo(msg='Dashboard: http://localhost:%s' % value('port')),

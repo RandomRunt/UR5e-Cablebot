@@ -159,11 +159,23 @@ The mission logs `<type> port at (...), insertion target (...)` and `Inserting <
 ```bash
 sudo apt install ros-humble-rosbridge-suite ros-humble-web-video-server   # once
 sudo apt install xvfb x11vnc novnc websockify                             # once, for RViz in the page
-scripts/cablebot.sh web                        # first; then open http://localhost:8000
-DISPLAY=:99 scripts/cablebot.sh sim-mission    # or pickup / sim-run / real-run: RViz shows in the page
+scripts/cablebot.sh web                        # then open http://localhost:8000
 ```
 
-Everything listens on 127.0.0.1 only (the machine running ROS). Groups: Mission (stage progress,
+Start the robot from the page: Session → Robot session → Simulation or Real robot → Start
+(`launch_manager` runs `cablebot.sh sim-mission`, or the same `pickup` launch as `real-run` with
+`config/local/bringup.yaml`, execution enabled and velocity scale 0.1 by default, and RViz on the
+page's virtual display). Real robot starts only when every `real-run` check passes (Run
+real-robot checks shows them). Starting never moves the arm; unless a page-started simulation is
+running, Next stage / Run to end ask for a typed `RUN` before `home` and again after the scan
+(showing the detected cable and box), and Move home asks for `RUN`, as `real-run` does. Stop
+session calls `/motion/stop` and `/mission/stop`, then Ctrl-C to the session. Session → UR robot
+has power on / brake release, unlock protective stop, resend program and power off (the
+`robot-*` commands). Stopping `web` also stops the session it started. A launch started from a
+terminal still works (`DISPLAY=:99 scripts/cablebot.sh sim-mission` for RViz in the page); the
+page then treats it as real for the RUN confirmations, and Start is refused while it runs.
+
+Everything listens on 127.0.0.1 only (the machine running ROS). Groups: Session (above), Mission (stage progress,
 Next stage / Run to end / Reset / Stop, detections), Robot (RViz, home / rearm / stop, wrist force),
 Perception (two switchable camera streams), Gripper (OPEN/CLOSE/HOME/REARM/STOP, live FSR raw ADC
 with peak hold), System (`/rosout`). Each panel collapses or maximises (Esc restores); collapsed

@@ -2,13 +2,16 @@
 // motion_controller's execution_enabled / scene_ready parameters.
 import { Panel, Output, button, el, fmt, run, yawDeg } from '../panel.js';
 
-export function motionPanel(ros) {
+export function motionPanel(ros, session) {
   const panel = new Panel({ id: 'motion', title: 'Arm motion' });
   const output = new Output();
   const target = el('div', { class: 'kv' }, 'No motion target yet');
 
   const home = (execute) => async () => {
-    if (execute && !confirm('Move the arm to HOME now?')) return 'Not moved';
+    if (execute) {
+      if (session.isSim && !confirm('Move the arm to HOME now?')) return 'Not moved';
+      session.confirmRealMotion(`The UR5e will move to HOME at ${session.velocityText}. Speed slider low, area clear.`);
+    }
     const reply = await ros.call('/motion/named', 'cablebot_interfaces/srv/MoveToNamed', { name: 'home', execute });
     if (!reply.success) throw new Error(reply.reason);
     return reply.reason;

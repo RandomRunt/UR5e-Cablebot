@@ -11,13 +11,17 @@ import { forcePanel } from './panels/force.js';
 import { cameraPanel } from './panels/camera.js';
 import { gripperControlPanel, fsrPanel } from './panels/gripper.js';
 import { logPanel } from './panels/log.js';
+import { launcherPanel, urRobotPanel } from './panels/launcher.js';
+import { Session } from './session.js';
 
 const ros = new RosConnection(config.rosbridgeUrl);
+const session = new Session(ros);
 const main = document.querySelector('main');
 
 const layout = [
-  { id: 'mission', title: 'Mission', panels: [missionPanel(ros), detectionsPanel(ros)] },
-  { id: 'robot', title: 'Robot', panels: [rvizPanel(), motionPanel(ros), forcePanel(ros)] },
+  { id: 'session', title: 'Session', panels: [launcherPanel(ros, session), urRobotPanel(ros, session)] },
+  { id: 'mission', title: 'Mission', panels: [missionPanel(ros, session), detectionsPanel(ros)] },
+  { id: 'robot', title: 'Robot', panels: [rvizPanel(), motionPanel(ros, session), forcePanel(ros)] },
   { id: 'perception', title: 'Perception', panels: [
     cameraPanel({ id: 'camera-a', title: 'Camera A', topic: '/yolo/debug_image' }),
     cameraPanel({ id: 'camera-b', title: 'Camera B', topic: '/depth/debug_image' })] },
