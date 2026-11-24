@@ -94,7 +94,7 @@ Usage: scripts/cablebot.sh COMMAND [args]
   record [OUTPUT_DIRECTORY] [rosbag options]     # Ctrl-C finalises the bag
   pickup [launch arguments]                     # UR5e (fake default) + D435 + mission
   sim-run [--exit] [sim_scene:=...] [sim_cable_type:=rj45] # one command: starts the simulation and runs the whole mission
-  real-run [--exit] [velocity_scale:=0.1] # one command on the REAL UR5e: checks devices, asks before moving, then the whole mission
+  real-run [--exit] [--confirm] [velocity_scale:=0.1] # one command, REAL UR5e: checks devices, powers on, 5 s countdown, whole mission (--confirm: ask RUN twice)
   sim-mission [sim_scene:=cx,cy,cyaw,bx,by,byaw] # full mission, fake UR5e, rendered D435; no devices
   sim [launch arguments]                        # fake UR5e + gripper + table/PC + RViz; no devices
     execute:=true scene_ready:=true              # enable FAKE execution

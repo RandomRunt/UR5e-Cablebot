@@ -12,7 +12,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'src'/'cablebot_perception'))
-from cablebot_perception.scene_detection import Settings, detect_scene, normalise_axis, rect_metric
+from cablebot_perception.scene_detection import Settings, detect_scene, local_plug_direction, normalise_axis, rect_metric
 from cablebot_perception.synthetic_scene import SyntheticScene
 
 K = (615.0, 615.0, 320.0, 240.0)
@@ -130,6 +130,23 @@ class ScenePerception(unittest.TestCase):
         scene = SyntheticScene([], (5.0, 5.0), 0.0)
         scene.table[:] = (30, 220, 230)
         self.assertEqual(view(scene, HOME_VIEW)['cables'], [])
+
+    def test_local_plug_direction_fallback(self):
+        # Plug at the origin, 15 mm wide, cable body running 0.3 m along +x: tip points -x.
+        rng = np.random.default_rng(1)
+        for yaw_body in (0.0, 1.2, -2.5):
+            c, s = math.cos(yaw_body), math.sin(yaw_body)
+            along = np.concatenate((rng.uniform(-0.02, 0.0, 200), rng.uniform(0.0, 0.3, 600)))
+            across = np.where(along < 0, rng.uniform(-0.0075, 0.0075, 800), rng.uniform(-0.003, 0.003, 800))
+            dark = np.stack((along*c - across*s, along*s + across*c), axis=1)
+            yaw = local_plug_direction(dark, np.zeros(2))
+            self.assertIsNotNone(yaw)
+            self.assertLess(abs(normalise_axis(yaw - (yaw_body + math.pi))), math.radians(5))
+            self.assertLess(abs(math.atan2(math.sin(yaw - yaw_body - math.pi), math.cos(yaw - yaw_body - math.pi))),
+                            math.radians(5))
+        # A round blob has no direction.
+        blob = rng.normal(0.0, 0.01, (500, 2))
+        self.assertIsNone(local_plug_direction(blob, np.zeros(2)))
 
 
 if __name__ == '__main__':

@@ -90,7 +90,7 @@ class MotionController : public rclcpp::Node {
     table_objects_ = param<std::vector<std::string>>("table_contact_objects", {"table"});
     for (const auto &name : param<std::vector<std::string>>("named_target_names", {"home"}))
       named_[name] = param<std::vector<double>>("named_targets." + name,
-          name == "home" ? std::vector<double>{-0.0052, -1.3671, 0.9458, -1.1493, -1.5727, -0.0086}
+          name == "home" ? std::vector<double>{0.0367, -1.7898, 1.3641, -1.1448, -1.5708, 0.0330}
                          : std::vector<double>{});
     for (double s : {speed_, accel_, cartesian_speed_})
       if (!(s > 0 && s <= 1)) throw std::runtime_error("Motion scaling must be in (0, 1]");

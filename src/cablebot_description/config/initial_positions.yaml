@@ -1,8 +1,8 @@
 # Fake-hardware start only: the motion home pose (bringup.yaml named_targets.home =
 # the team's scan pose). Not a command to any real robot.
-shoulder_pan_joint: -0.0052
-shoulder_lift_joint: -1.3671
-elbow_joint: 0.9458
-wrist_1_joint: -1.1493
-wrist_2_joint: -1.5727
-wrist_3_joint: -0.0086
+shoulder_pan_joint: 0.0367
+shoulder_lift_joint: -1.7898
+elbow_joint: 1.3641
+wrist_1_joint: -1.1448
+wrist_2_joint: -1.5708
+wrist_3_joint: 0.0330
