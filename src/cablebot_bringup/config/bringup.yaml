@@ -105,15 +105,17 @@ mission_controller:
     # Force-verified insertion: only the wrist force sensor decides whether the plug is in.
     insertion_force_check: true
     insertion_stop_force: 15.0      # N push-back: stop (seated, or hit something)
+    insertion_stop_force_usb_a: 15.0  # N for USB-A
+    insertion_stop_force_rj45: 25.0   # N for RJ45: its latch needs more force to click
     insertion_contact_force: 2.0    # N: first resistance, logged
-    insertion_max_force: 30.0       # N: peak above this is reported
+    insertion_max_force: 40.0       # N: peak above this is reported
     insertion_surface_depth: 0.002  # m: stop this close to the opening = plug on the box surface, not in the port
     insertion_seat_tolerance: 0.003 # m: seated if the stop is within this of insertion_depth
     insertion_search_extra: 0.002   # m searched past insertion_depth for the seating stop
     insertion_search_step: 0.001   # m between sideways tries when the plug lands on the box surface
     insertion_search_radius: 0.004 # m: farthest sideways try from the target (0 = no search)
     insertion_first_reach: 0.010   # m: first press goes this much past the expected seat (tip height not measured)
-    insertion_entry_travel: 0.003  # m moved after the first resistance = went into the opening (surface: ~0)
+    insertion_entry_travel: 0.006  # m moved after the first resistance = went into the opening (real surface: USB-A 0.8 mm, RJ45 latch 4.2 mm)
     retreat_height: 0.03          # m, straight up after release
 
 motion_controller:

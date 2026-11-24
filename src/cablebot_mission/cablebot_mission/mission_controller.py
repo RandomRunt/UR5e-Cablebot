@@ -109,6 +109,8 @@ class MissionController(Node):
                         # vertical push-back on the tool, in N above the reading at align height.
                         insertion_force_check=False,
                         insertion_stop_force=15.0,      # N: stop the descent (seated or hit something)
+                        # Per plug type; 0 = insertion_stop_force (RJ45 needs more to click its latch).
+                        insertion_stop_force_usb_a=0.0, insertion_stop_force_rj45=0.0,
                         insertion_contact_force=2.0,    # N: first resistance (logged: where the plug met something)
                         insertion_max_force=30.0,       # N: reported as excessive if the peak passes it
                         insertion_surface_depth=0.002,  # m: a stop this close to the opening = hit the box surface
@@ -117,7 +119,7 @@ class MissionController(Node):
                         insertion_search_step=0.0015,   # m between sideways tries when the plug lands on the surface
                         insertion_search_radius=0.0045, # m: farthest sideways try from the target (0 = no search)
                         insertion_first_reach=0.010,    # m: first press goes this much past the expected seat
-                        insertion_entry_travel=0.003)   # m moved after the first resistance = went in (surface: ~0)
+                        insertion_entry_travel=0.006)   # m moved after the first resistance = went in (real surface: USB-A 0.8, RJ45 latch 4.2)
         for key, value in defaults.items():
             self.declare_parameter(key, value)
         self.group = ReentrantCallbackGroup()
@@ -658,6 +660,15 @@ class MissionController(Node):
         """Upward force on the tool in base_link (N); sensor frame = tool0 (bare-flange TCP)."""
         return q_rotate(self.insert_q, f)[2]
 
+    def stop_force(self):
+        """Insertion stop force (N) for the held plug type."""
+        name = 'insertion_stop_force_' + str(self.connector_type)
+        try:
+            specific = float(self.param(name))
+        except Exception:
+            specific = 0.0
+        return specific if specific > 0.0 else float(self.param('insertion_stop_force'))
+
     def monitor_insertion(self, f):
         push = self.vertical_force(f) - self.insert_baseline
         self.insert_peak = max(self.insert_peak, push)
@@ -669,7 +680,7 @@ class MissionController(Node):
             depth = float('nan')
         if self.insert_first is None and push > float(self.param('insertion_contact_force')):
             self.insert_first = depth
-        if push > float(self.param('insertion_stop_force')):
+        if push > self.stop_force():
             self.insert_stop = depth
             self.stop.call_async(Trigger.Request())
 
@@ -756,6 +767,7 @@ class MissionController(Node):
             raise RuntimeError(f'No tool0 transform for the force check: {ex}')
         self.insert_q = q_normalise((r.x, r.y, r.z, r.w))
         self.insert_opening = opening
+        self.get_logger().info('%s insertion: stop force %.0f N' % (self.connector_type, self.stop_force()))
         depth, tolerance = self.param('insertion_depth'), self.param('insertion_seat_tolerance')
         mm = lambda v: 1000.0*v if v is not None and math.isfinite(v) else float('nan')
         learned = getattr(self, 'learned_shift', (0.0, 0.0))
@@ -778,7 +790,7 @@ class MissionController(Node):
                 return
             problem = ('No contact: the plug tip went %.1f mm below the expected opening without reaching '
                        '%.0f N (%s). Check plug_tip_offset and the port height' % (mm(self.insert_bottom),
-                       self.param('insertion_stop_force'), detail()))
+                       self.stop_force(), detail()))
         elif not math.isfinite(stop):
             problem = 'Force stop, but the TCP position is unknown (%s)' % detail()
         elif first is not None and stop - first >= entry:
@@ -787,8 +799,9 @@ class MissionController(Node):
                                '%.1f mm below the expected opening (%s)' % (mm(stop - first), mm(first), mm(stop), detail()))
             return
         else:
-            # Not in: this stop is the box surface (or the port rim). Search around it.
-            self.insert_surface = stop
+            # Not in: the plug is on the box surface (or the port rim). Search around it. The
+            # surface is where the push-back started (a springy RJ45 latch keeps moving after).
+            self.insert_surface = first if first is not None and math.isfinite(first) else stop
             self.get_logger().warn('Plug stopped at %.1f mm (%s): on the box surface, not in the port; '
                                    'searching around the target' % (mm(stop), detail()))
             above = self.insert_surface - 0.002     # tip 2 mm above the surface

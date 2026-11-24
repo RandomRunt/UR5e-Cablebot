@@ -165,7 +165,8 @@ class SimD435(Node):
         for _, offset in s.ports:
             if math.hypot(along - offset, across) < 0.001:
                 seat = float(self.get_parameter('port_seat_depth').value)
-                return 300.0*depth + 50000.0*max(0.0, depth - seat)
+                # Contact springs from the opening on (real USB-A: ~7 N over 12 mm), then the seat.
+                return 1.5 + 300.0*depth + 50000.0*max(0.0, depth - seat)
         return 50000.0*depth   # plastic box top: stiff
 
     def publish_wrench(self):
