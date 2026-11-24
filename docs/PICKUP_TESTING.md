@@ -154,6 +154,31 @@ The mission logs `<type> port at (...), insertion target (...)` and `Inserting <
 - `port_reverse_fallback` (default false): when the chosen side cannot be reached, the
   mission fails instead of quietly turning the plug 180 deg. Move the box, or set it true.
 
+### Browser dashboard (instead of terminals)
+
+```bash
+sudo apt install ros-humble-rosbridge-suite ros-humble-web-video-server   # once
+sudo apt install xvfb x11vnc novnc websockify                             # once, for RViz in the page
+scripts/cablebot.sh web                        # first; then open http://localhost:8000
+DISPLAY=:99 scripts/cablebot.sh sim-mission    # or pickup / sim-run / real-run: RViz shows in the page
+```
+
+Everything listens on 127.0.0.1 only (the machine running ROS). Groups: Mission (stage progress,
+Next stage / Run to end / Reset / Stop, detections), Robot (RViz, home / rearm / stop, wrist force),
+Perception (two switchable camera streams), Gripper (OPEN/CLOSE/HOME/REARM/STOP, live FSR raw ADC
+with peak hold), System (`/rosout`). Each panel collapses or maximises (Esc restores); collapsed
+camera and RViz views stop streaming. STOP ALL calls `/motion/stop`, `/mission/stop` and
+`/gripper/stop`. Run to end steps `/mission/next` (with its retries) until the cycle completes or
+a stage fails; the motion execution gates are unchanged.
+
+- RViz runs on the virtual display `:99` (Xvfb) shown through noVNC; without `DISPLAY=:99` it
+  opens on the desktop as before. `rviz_view:=false` skips the virtual display.
+- Ports: page 8000, rosbridge 9090, camera streams 8080, noVNC 6080 (launch arguments `port`,
+  `rosbridge_port`, `video_port`, `novnc_port`; the page takes the same names as URL query
+  parameters).
+- Add a panel: write a module in `src/cablebot_bringup/web/js/panels/` returning a `Panel`, and
+  add it to a group in `web/js/main.js`.
+
 ### Full mission on the real UR5e
 
 Nothing here has been run on the robot yet. In `config/local/bringup.yaml`, after measuring the plug and
