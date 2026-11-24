@@ -162,26 +162,26 @@ sudo apt install xvfb x11vnc novnc websockify                             # once
 scripts/cablebot.sh web                        # then open http://localhost:8000
 ```
 
-Start the robot from the page: Session → Robot session → Simulation or Real robot → Start
-(`launch_manager` runs `cablebot.sh sim-mission`, or the same `pickup` launch as `real-run` with
-`config/local/bringup.yaml`, execution enabled and velocity scale 0.1 by default, and RViz on the
-page's virtual display). Real robot starts only when every `real-run` check passes (Run
-real-robot checks shows them). Starting never moves the arm; unless a page-started simulation is
-running, Next stage / Run to end ask for a typed `RUN` before `home` and again after the scan
-(showing the detected cable and box), and Move home asks for `RUN`, as `real-run` does. Stop
-session calls `/motion/stop` and `/mission/stop`, then Ctrl-C to the session. Session → UR robot
-has power on / brake release, unlock protective stop, resend program and power off (the
-`robot-*` commands). Stopping `web` also stops the session it started. A launch started from a
-terminal still works (`DISPLAY=:99 scripts/cablebot.sh sim-mission` for RViz in the page); the
-page then treats it as real for the RUN confirmations, and Start is refused while it runs.
+Layout: the header holds Sim | Real, the real-robot velocity scale, Start / Stop for the session
+and STOP ALL (`/motion/stop`, `/mission/stop`, `/gripper/stop`). Below it, one screen (fits
+1080x720) shows RViz as the background, the two camera streams stacked on the left (topic chosen
+in each header) and Mission control top right (stages, Next stage / Run to end / Reset / Stop).
+Everything else is under Debugging further down: Detections, Wrist force, Gripper commands, FSR
+telemetry, Session details (real-robot checks, log tail) and the ROS log. Panels collapse or
+maximise (Esc restores); collapsed cameras stop streaming. UR power/brakes/protective stops are
+handled on the pendant.
 
-Everything listens on 127.0.0.1 only (the machine running ROS). Groups: Session (above), Mission (stage progress,
-Next stage / Run to end / Reset / Stop, detections), Robot (RViz, home / rearm / stop, wrist force),
-Perception (two switchable camera streams), Gripper (OPEN/CLOSE/HOME/REARM/STOP, live FSR raw ADC
-with peak hold), System (`/rosout`). Each panel collapses or maximises (Esc restores); collapsed
-camera and RViz views stop streaming. STOP ALL calls `/motion/stop`, `/mission/stop` and
-`/gripper/stop`. Run to end steps `/mission/next` (with its retries) until the cycle completes or
-a stage fails; the motion execution gates are unchanged.
+Start launches the session through `launch_manager`: `cablebot.sh sim-mission`, or the same
+`pickup` launch as `real-run` with `config/local/bringup.yaml`, execution enabled, velocity scale
+0.1 by default, and RViz on the page's virtual display. Real starts only when every `real-run`
+check passes (Session details shows them). Starting never moves the arm; unless a page-started
+simulation is running, Next stage / Run to end ask for a typed `RUN` before `home` and again
+after the scan (showing the detected cable and box), as `real-run` does. Stop calls
+`/motion/stop` and `/mission/stop`, then Ctrl-C to the session; stopping `web` also stops it. A
+launch started from a terminal still works (`DISPLAY=:99 ...` for RViz in the page); the page
+then treats it as real for the RUN confirmations and refuses Start while it runs. Run to end
+steps `/mission/next` (with its retries); Mission Reset also rearms motion after a stop. The
+motion execution gates are unchanged. Everything listens on 127.0.0.1 only.
 
 - RViz runs on the virtual display `:99` (Xvfb) shown through noVNC; without `DISPLAY=:99` it
   opens on the desktop as before. `rviz_view:=false` skips the virtual display.
@@ -189,7 +189,7 @@ a stage fails; the motion execution gates are unchanged.
   `rosbridge_port`, `video_port`, `novnc_port`; the page takes the same names as URL query
   parameters).
 - Add a panel: write a module in `src/cablebot_bringup/web/js/panels/` returning a `Panel`, and
-  add it to a group in `web/js/main.js`.
+  place it in `web/js/main.js` (vital overlays or a Debugging group).
 
 ### Full mission on the real UR5e
 

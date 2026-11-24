@@ -8,27 +8,30 @@ export function detectionsPanel(ros) {
   const rows = new Map();  // key -> { received, cells }
   const tbody = el('tbody');
   panel.body.append(el('table', { class: 'data' },
-    el('thead', {}, el('tr', {}, ...['object', 'type', 'x', 'y', 'z', 'yaw°', 'conf', 'note', 'age']
+    el('thead', {}, el('tr', {}, ...['object', 'type', 'x', 'y', 'z', 'yaw°', 'conf', 'age']
       .map((h) => el('th', {}, h)))), tbody));
 
+  // values: [type, x, y, z, yaw, conf, note]; the note is shown on hover.
   const update = (key, values) => {
     let row = rows.get(key);
     if (!row) {
       const tr = el('tr');
+      tr.dataset.key = key;
       row = { tr, received: 0 };
       rows.set(key, row);
       tbody.append(tr);
       [...tbody.children].sort((a, b) => a.dataset.key.localeCompare(b.dataset.key)).forEach((r) => tbody.append(r));
     }
-    row.tr.dataset.key = key;
     row.received = performance.now() / 1000;
-    row.tr.replaceChildren(...[key, ...values, ''].map((v) => el('td', {}, v)));
+    const note = values[values.length - 1];
+    row.tr.title = note;
+    row.tr.replaceChildren(...[key, ...values.slice(0, -1), ''].map((v) => el('td', {}, v)));
   };
 
   const pose = (p, q) => [fmt(p.x), fmt(p.y), fmt(p.z), fmt(yawDeg(q), 1)];
 
   ros.subscribe('/cable_pose', 'cablebot_interfaces/msg/ConnectorDetection', (m) => update(
-    `cable ${m.connector_id}`, [m.connector_type, ...pose(m.grasp_pose.position, m.grasp_pose.orientation),
+    m.connector_id, [m.connector_type, ...pose(m.grasp_pose.position, m.grasp_pose.orientation),
       fmt(m.confidence, 2), m.orientation_resolved ? 'direction ok' : 'no direction']), { throttleMs: 200, queueLength: 5 });
   ros.subscribe('/port_box_pose', 'cablebot_interfaces/msg/BoxDetection', (m) => update(
     'port box', ['', ...pose(m.pose.position, m.pose.orientation), fmt(m.confidence, 2),

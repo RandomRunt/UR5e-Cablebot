@@ -24,7 +24,7 @@ progress entry that records the checks you actually ran.
 | Branch | What |
 |---|---|
 | `web/dashboard` | Dashboard v1: panels, rosbridge, camera streams, RViz via Xvfb + noVNC |
-| `web/launcher` (this one, newest) | + Session panel: start/stop sim or real robot from the page, UR dashboard buttons |
+| `web/launcher` (this one, newest) | + start/stop sim or real robot from the page header; one-screen layout |
 
 Both are based on `origin/Revised_Motion_Rviz` a9ed86d (stage retries, `port_reverse_fallback`,
 `port_flip_<type>`, contact descent without back-off). That base is **not** `ros2/staging`: it lacks
@@ -44,7 +44,11 @@ staging's 8413f7a (YOLO model `cablebot_perception/models/cablebot_yolo.pt`, `yo
 - `src/cablebot_bringup/web/`: plain ES modules, no build step, roslib 1.4.1 vendored.
   `js/panel.js` (Group/Panel: collapse, maximise, visibility callbacks), `js/ros.js` (reconnect,
   promise service calls), `js/session.js` (session state, typed RUN gate), one file per panel in
-  `js/panels/`, layout in `js/main.js`. Groups: Session, Mission, Robot, Perception, Gripper, System.
+  `js/panels/`, layout in `js/main.js`. Layout (user's design, 2026-11-24): header = Sim|Real, velocity,
+  Start/Stop, STOP ALL; one screen below (must fit 1080x720) = RViz background, cameras stacked on the
+  left, Mission control top right; everything else (Detections, Wrist force, Gripper commands, FSR,
+  Session details, ROS log) under Debugging below the fold. The user removed the UR robot panel (the
+  pendant handles power/brakes/protective stops) and the Arm motion panel (Mission Reset rearms motion).
 
 ## Test plan (do in this order, simulation first)
 
@@ -59,10 +63,9 @@ staging's 8413f7a (YOLO model `cablebot_perception/models/cablebot_yolo.pt`, `yo
    `/usr/bin/python3 tests/test_cli_routing.py`, `/usr/bin/python3 tests/test_bringup_config.py`.
 3. `scripts/cablebot.sh web`. Expect the dashboard URL in the output and no errors from rosbridge,
    web_video_server, launch_manager, Xvfb, x11vnc, websockify. Open http://localhost:8000 in a
-   browser **on this machine**. The badge should read "ROS connected"; Session should show "no
+   browser **on this machine**. The header badge should read "ROS" (green); the header should show "no
    session".
-4. Session → Simulation → Start. Check: `log/sim_session_*.log` grows; RViz appears in the RViz
-   panel (if not, check `DISPLAY` in the status, the Xvfb socket `/tmp/.X11-unix/X99`, and GLX in
+4. Header → Sim → Start. Check: `log/sim_session_*.log` grows; RViz appears as the page background (if not, check `DISPLAY` in the status, the Xvfb socket `/tmp/.X11-unix/X99`, and GLX in
    Xvfb); Mission shows `next: home`; cameras: `/depth/debug_image` and
    `/camera/camera/color/image_raw` stream (`/yolo/debug_image` needs the real YOLO node).
 5. Mission: Next stage once (home), then Run to end. In sim there are no RUN prompts. Watch stages,
@@ -82,8 +85,8 @@ staging's 8413f7a (YOLO model `cablebot_perception/models/cablebot_yolo.pt`, `yo
      SIGINT shuts down `ros2 launch` cleanly within `stop_timeout` (8 s).
    - The wrist force panel: in sim, `sim_d435` should publish a stand-in wrench; the fake
      hardware broadcaster publishes NaN on the same topic.
-7. Only with the user present, the real robot: Session → Real robot → Run real-robot checks, then
-   Start. Expect the RUN prompt before HOME and again after `scan_workspace` (showing the detected
+7. Only with the user present, the real robot: Debugging → Session details → Run real-robot
+   checks, then header → Real → Start. Expect the RUN prompt before HOME and again after `scan_workspace` (showing the detected
    cable and box). Real-run's default velocity scale is 0.1.
 
 ## Known issues outside the dashboard (from a code review on 2026-11-24)

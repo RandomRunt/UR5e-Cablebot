@@ -39,7 +39,7 @@ export class Session {
   confirmRealMotion(text) {
     if (this.isSim) return;
     if (this.programRunning === false) {
-      throw new Error('The UR robot program is not running: use Resend program (Session → UR robot) first');
+      throw new Error('The UR robot program is not running: start it from the pendant first');
     }
     const answer = window.prompt(`REAL ROBOT\n\n${text}\n\nHand on the e-stop. Type RUN to continue:`);
     if (answer !== 'RUN') throw new Error('Not confirmed; nothing was commanded');

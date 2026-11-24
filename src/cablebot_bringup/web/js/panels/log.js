@@ -5,7 +5,7 @@ const LEVELS = { 10: 'DEBUG', 20: 'INFO', 30: 'WARN', 40: 'ERROR', 50: 'FATAL' }
 const MAX_LINES = 500;
 
 export function logPanel(ros) {
-  const panel = new Panel({ id: 'log', title: 'ROS log', size: 'wide' });
+  const panel = new Panel({ id: 'log', title: 'ROS log' });
   const level = el('select', {}, ...Object.entries(LEVELS).map(([v, n]) => el('option', { value: v }, `${n}+`)));
   level.value = '20';
   const filter = el('input', { type: 'search', placeholder: 'Filter node or text' });

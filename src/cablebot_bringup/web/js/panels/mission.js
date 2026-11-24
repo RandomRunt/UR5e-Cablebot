@@ -68,7 +68,7 @@ export function missionPanel(ros, session) {
     if (!reply.success) throw new Error(reply.message);
     return reply.message;
   }));
-  const stopButton = button('Stop mission', () => run(stopButton, output, async () => {
+  const stopButton = button('Stop', () => run(stopButton, output, async () => {
     running = false;
     const reply = await ros.trigger('/mission/stop');
     note(reply.message, 'bad');
