@@ -10,6 +10,9 @@ preserve plan-only and safety gates, and after meaningful work update the status
 progress entry that records the checks you actually ran. Read `docs/PICKUP_TESTING.md` before
 implementation and `docs/MOTION_PLANNING.md` before motion/description changes.
 
+**Browser dashboard work (this branch):** read `docs/DASHBOARD_HANDOFF.md` before anything else. It
+holds the user's working preferences, what was built without ROS, and the test plan to run first.
+
 ## Commands
 
 ```bash
