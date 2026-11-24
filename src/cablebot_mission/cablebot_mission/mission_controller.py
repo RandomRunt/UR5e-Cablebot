@@ -10,6 +10,7 @@ during the insert stage. port_source:=urdf uses the fixed URDF port frames inste
 import copy
 import json
 import math
+import re
 import statistics
 import threading
 import time
@@ -34,6 +35,10 @@ from moveit_msgs.srv import ApplyPlanningScene
 from shape_msgs.msg import SolidPrimitive
 from .geometry import make_pose, pick_tool_q, plug_tip_yaw, port_tcp_pose, q_multiply, q_normalise, q_rotate
 from .sequence import STEPS, Sequence
+
+
+class InsertionCheckFailed(RuntimeError):
+    """The force check found the plug not seated; the plug was lifted back out. Not retried."""
 
 class MissionController(Node):
     def __init__(self):
@@ -63,13 +68,32 @@ class MissionController(Node):
                         contact_start_height=0.02,      # m above the expected contact: slow search starts here
                         contact_search_depth=0.008,     # m below the expected contact: no contact by then = fail
                         contact_early_margin=0.006,     # m; contact higher than this above expected = on the cable
-                        contact_backoff=0.001,          # m up after contact, then grip
+                        contact_backoff=0.0,            # m up after contact, then grip; 0 = grip where it stopped
                         contact_velocity_scale=0.005,   # slow search
                         tool_quaternion=[1.0, 0.0, 0.0, 0.0],
                         pickup_orientation_calibrated=False,
                         # Full cycle.
                         start_home=True, repeat=False,
+                        # A failed stage is tried again this many times before the mission fails.
+                        stage_retries=3, retry_delay=1.0,
+                        # Scan fallback: if the box or cable is not seen from home, move the TCP by
+                        # these offsets from home (m, base_link, flattened [dx, dy, dz, ...]; straight
+                        # moves, gripper orientation kept) and look again. Empty = home only.
+                        scan_fallback_offsets=[0.0, 0.0, -0.10, -0.15, 0.0, -0.10],
+                        # Grip point moved this far toward the plug tip from the detected
+                        # grasp point (real USB-A: gripped 5 mm behind, at the end of the head).
+                        grasp_tip_shift=0.005,
+                        home_wait=0.0,      # s at home, after the home move, before the scan (configs: 10)
                         port_frame_usb_a='port_usb_a', port_frame_rj45='port_rj45',
+                        # Correction added to every detected/URDF port position (m, base_link
+                        # x, y): measured gap from where the plug tip arrived to the opening.
+                        port_offset=[0.0, 0.0],
+                        # Insert from the robot side instead of the far side, per connector
+                        # type, when the plug arrives the wrong way round (keying is not detected).
+                        port_flip_usb_a=False, port_flip_rj45=False,
+                        # Use the other heading when the preferred one cannot be reached. That
+                        # turns the plug 180 deg (wrong way round for a keyed plug); off = fail instead.
+                        port_reverse_fallback=True,
                         # Tool orientation in the port frame. Default assumes the plug
                         # tip points along -tool x at pickup (tool z down, tool x along
                         # the cable); use [0, -1.5708, 0] if the tip points along +x.
@@ -79,7 +103,23 @@ class MissionController(Node):
                         align_height=0.005,         # m, tip above port after Cartesian align
                         insertion_depth=0.010,      # m, tip below port opening when seated
                         retreat_height=0.03,        # m, straight up after release
-                        insertion_velocity_scale=0.01)  # slow, position-only insertion
+                        insertion_velocity_scale=0.01,  # slow insertion
+                        # Force-verified insertion (wrist force sensor). Off by default (mock
+                        # backend has no force topic); on in bringup.yaml. Forces are the
+                        # vertical push-back on the tool, in N above the reading at align height.
+                        insertion_force_check=False,
+                        insertion_stop_force=15.0,      # N: stop the descent (seated or hit something)
+                        # Per plug type; 0 = insertion_stop_force (RJ45 needs more to click its latch).
+                        insertion_stop_force_usb_a=0.0, insertion_stop_force_rj45=0.0,
+                        insertion_contact_force=2.0,    # N: first resistance (logged: where the plug met something)
+                        insertion_max_force=30.0,       # N: reported as excessive if the peak passes it
+                        insertion_surface_depth=0.002,  # m: a stop this close to the opening = hit the box surface
+                        insertion_seat_tolerance=0.003, # m: seated if it stops within this of insertion_depth
+                        insertion_search_extra=0.002,   # m: searched past insertion_depth for the seating stop
+                        insertion_search_step=0.0015,   # m between sideways tries when the plug lands on the surface
+                        insertion_search_radius=0.0045, # m: farthest sideways try from the target (0 = no search)
+                        insertion_first_reach=0.010,    # m: first press goes this much past the expected seat
+                        insertion_entry_travel=0.006)   # m moved after the first resistance = went in (real surface: USB-A 0.8, RJ45 latch 4.2)
         for key, value in defaults.items():
             self.declare_parameter(key, value)
         self.group = ReentrantCallbackGroup()
@@ -114,6 +154,8 @@ class MissionController(Node):
         self.contact = self.create_client(SetBool, '/motion/insertion_contact', callback_group=self.group)
         self.table_contact = self.create_client(SetBool, '/motion/table_contact', callback_group=self.group)
         self.wrench = deque(maxlen=1000)      # (monotonic time, force z)
+        self.wrench_vector = deque(maxlen=1000)  # (monotonic time, (fx, fy, fz)) in the sensor frame
+        self.insert_armed = False
         self.contact_armed = False
         self.contact_z = None
         self.contact_baseline = 0.0
@@ -123,6 +165,21 @@ class MissionController(Node):
             self.create_subscription(WrenchStamped, self.param('wrench_topic'), self.on_wrench,
                                      qos_profile_sensor_data, callback_group=self.group)
         self.connector_type = None
+        # Real UR5e: robot program state, for recovery between stage retries.
+        from std_msgs.msg import Bool
+        self.program_running = None   # None until the driver reports it (fake robot: never)
+        self.create_subscription(Bool, '/io_and_status_controller/robot_program_running',
+                                 lambda m: setattr(self, 'program_running', bool(m.data)), 10,
+                                 callback_group=self.group)
+        self.resend_program = self.create_client(Trigger, '/io_and_status_controller/resend_robot_program',
+                                                 callback_group=self.group)
+        self.safety_mode = None
+        try:
+            from ur_dashboard_msgs.srv import GetSafetyMode
+            self.safety_mode = self.create_client(GetSafetyMode, '/dashboard_client/get_safety_mode',
+                                                  callback_group=self.group)
+        except ImportError:
+            pass
         self.seated = None
         self.gripper = ActionClient(self, GripperCommand, '/gripper_command', callback_group=self.group)
         self.tf = Buffer()
@@ -218,6 +275,48 @@ class MissionController(Node):
             msg.grasp_pose.position.x, msg.grasp_pose.position.y = x, y
         return msg
 
+    def scan_with_fallback(self):
+        """Box and cable from home; if either is missing, look again from the fallback poses.
+
+        Keeps what was already found. The poses are offsets from the home TCP (or from where
+        the scan started, without a home stage), reached by straight moves."""
+        flat = [float(v) for v in self.param('scan_fallback_offsets')]
+        offsets = [None] + [tuple(flat[i:i + 3]) for i in range(0, len(flat) - len(flat) % 3, 3)]
+        reference = getattr(self, 'scan_reference', None)
+        if reference is None:
+            try:
+                reference = self.scan_reference = self.tcp_now()
+            except RuntimeError:
+                offsets = [None]   # no TCP transform (pure mock): home view only
+        box = cable = None
+        problem = None
+        for offset in offsets:
+            if self.cancel.is_set():
+                break
+            if offset is not None:
+                (x, y, z), q = reference
+                target = self.stamped(make_pose((x + offset[0], y + offset[1], z + offset[2]), q))
+                self.get_logger().warn('Scan: %s; looking again from home %+.2f, %+.2f, %+.2f m'
+                                       % (problem, *offset))
+                try:
+                    self.move_to(target, cartesian=True)
+                except RuntimeError as ex:
+                    problem = f'cannot reach that scan pose ({ex})'
+                    continue
+                time.sleep(0.5)
+            after = self.get_clock().now().nanoseconds
+            try:
+                if box is None:
+                    box = self.observe_box(after)
+                    self.update_scene(box)
+                    self.box = box
+                if cable is None:
+                    cable = self.observe_cable(after)
+                return cable
+            except RuntimeError as ex:
+                problem = str(ex)
+        raise RuntimeError(problem or 'scan stopped')
+
     def observe_box(self, after_ns=0):
         msg, x, y = self.observe('port box', self.boxes, lambda m: (m.pose.position.x, m.pose.position.y), after_ns)
         msg.pose.position.x, msg.pose.position.y = x, y
@@ -256,6 +355,14 @@ class MissionController(Node):
             p.x, p.y, top, math.degrees(2*math.atan2(q[2], q[3]))))
 
     def move_to(self, pose, cartesian=False, follow_up=None, velocity_scale=0.0, execute=True):
+        if cartesian:
+            try:
+                here, _ = self.tcp_now()
+                p = pose.pose.position
+                if math.dist(here, (p.x, p.y, p.z)) < 0.0005:
+                    return   # already there (e.g. staging = pre-insert pose)
+            except RuntimeError:
+                pass
         request = MoveToPose.Request(target=pose, cartesian=cartesian, execute=execute,
                                      velocity_scale=float(velocity_scale))
         if follow_up is not None:
@@ -283,9 +390,14 @@ class MissionController(Node):
         o = msg.pose.orientation
         return (x, y, msg.pose.position.z), q_normalise((o.x, o.y, o.z, o.w))
 
-    def tcp_at_port(self, tip_height, q=None):
+    def tcp_at_port(self, tip_height, q=None, shift=(0.0, 0.0)):
+        """TCP pose with the plug tip tip_height above the port opening (shift: m in base x, y).
+
+        The grip is grasp_tip_shift closer to the tip than plug_tip_offset says."""
         xyz, port_q = self.port
-        pose = port_tcp_pose(xyz, q or port_q, self.param('port_grasp_rpy'), self.param('plug_tip_offset'), tip_height)
+        xyz = (xyz[0] + shift[0], xyz[1] + shift[1], xyz[2])
+        tip = self.param('plug_tip_offset') - self.param('grasp_tip_shift')
+        pose = port_tcp_pose(xyz, q or port_q, self.param('port_grasp_rpy'), tip, tip_height)
         return self.stamped(pose)
 
     def port_headings(self):
@@ -298,13 +410,18 @@ class MissionController(Node):
         turned = q_normalise(q_multiply(q, (0.0, 0.0, 1.0, 0.0)))
         toward_base = (-xyz[0], -xyz[1], 0.0)
         facing = lambda c: sum(a*b for a, b in zip(q_rotate(c, (1.0, 0.0, 0.0)), toward_base))
-        return sorted((q, turned), key=facing, reverse=True)
+        order = sorted((q, turned), key=facing, reverse=True)
+        if self.param('port_flip_' + self.connector_type):
+            order.reverse()
+        return order
 
-    def staging_above_port(self, q=None):
+    def staging_above_port(self, q=None, clearance=None):
         """Insertion-oriented TCP pose straight above the port, and the pre-insert pose."""
         pre = self.tcp_at_port(self.param('pre_insert_height'), q)
         staging = copy.deepcopy(pre)
-        staging.pose.position.z = pre.pose.position.z + self.param('staging_clearance')
+        if clearance is None:
+            clearance = getattr(self, 'used_clearance', self.param('staging_clearance'))
+        staging.pose.position.z = pre.pose.position.z + clearance
         return staging, pre
 
     def tcp_now(self):
@@ -428,7 +545,31 @@ class MissionController(Node):
                 handle.cancel_goal_async()
             self.active_grip = None
 
-    def grasp_in_base(self, msg):
+    def grasp_in_base(self, msg, reference=None):
+        """Grasp pose in base_link, moved grasp_tip_shift toward the plug tip.
+
+        reference: an earlier grasp orientation; if this one points the plug tip the other way
+        (more than 90 deg apart), it is turned 180 deg to match (same axis, same tip end)."""
+        pose = self.grasp_pose_in_base(msg)
+        o = pose.pose.orientation
+        if reference is not None:
+            tip_of = lambda q: q_rotate(q_normalise(q), (-1.0, 0.0, 0.0))
+            new, old = tip_of((o.x, o.y, o.z, o.w)), tip_of(reference)
+            if new[0]*old[0] + new[1]*old[1] < 0.0:
+                o.x, o.y, o.z, o.w = q_normalise(q_multiply((0.0, 0.0, 1.0, 0.0), (o.x, o.y, o.z, o.w)))
+                self.get_logger().warn('Close-up direction pointed the plug tip the other way than the scan; '
+                                       'kept the scan\'s tip end')
+        shift = float(self.param('grasp_tip_shift'))
+        if shift:
+            o = pose.pose.orientation
+            tip = q_rotate(q_normalise((o.x, o.y, o.z, o.w)), (-1.0, 0.0, 0.0))  # plug tip along -TCP x
+            length = math.hypot(tip[0], tip[1])
+            if length > 0.5:
+                pose.pose.position.x += shift*tip[0]/length
+                pose.pose.position.y += shift*tip[1]/length
+        return pose
+
+    def grasp_pose_in_base(self, msg):
         # Full translation transform; pickup orientation is a calibrated fixed policy.
         pose = PoseStamped(header=copy.deepcopy(msg.header), pose=copy.deepcopy(msg.grasp_pose))
         base = self.param('frame')
@@ -486,10 +627,15 @@ class MissionController(Node):
         return pose
 
     def on_wrench(self, msg):
-        fz = float(msg.wrench.force.z)
-        if not math.isfinite(fz):
+        f = msg.wrench.force
+        fz = float(f.z)
+        if not all(math.isfinite(v) for v in (f.x, f.y, fz)):
             return  # e.g. fake hardware's broadcaster, or the driver before it is connected
-        self.wrench.append((time.monotonic(), fz))
+        now = time.monotonic()
+        self.wrench.append((now, fz))
+        self.wrench_vector.append((now, (float(f.x), float(f.y), fz)))
+        if self.insert_armed:
+            self.monitor_insertion((float(f.x), float(f.y), fz))
         if self.contact_armed and self.contact_z is None:
             change = float(self.param('contact_force_sign'))*(fz - self.contact_baseline)
             if change > float(self.param('contact_force_threshold')):
@@ -510,8 +656,199 @@ class MissionController(Node):
             time.sleep(0.05)
         raise RuntimeError('No force readings on %s: is the UR driver running?' % self.param('wrench_topic'))
 
+    def vertical_force(self, f):
+        """Upward force on the tool in base_link (N); sensor frame = tool0 (bare-flange TCP)."""
+        return q_rotate(self.insert_q, f)[2]
+
+    def stop_force(self):
+        """Insertion stop force (N) for the held plug type."""
+        name = 'insertion_stop_force_' + str(self.connector_type)
+        try:
+            specific = float(self.param(name))
+        except Exception:
+            specific = 0.0
+        return specific if specific > 0.0 else float(self.param('insertion_stop_force'))
+
+    def monitor_insertion(self, f):
+        push = self.vertical_force(f) - self.insert_baseline
+        self.insert_peak = max(self.insert_peak, push)
+        if self.insert_stop is not None:
+            return
+        try:
+            depth = self.insert_opening - self.tcp_now()[0][2]
+        except RuntimeError:
+            depth = float('nan')
+        if self.insert_first is None and push > float(self.param('insertion_contact_force')):
+            self.insert_first = depth
+        if push > self.stop_force():
+            self.insert_stop = depth
+            self.stop.call_async(Trigger.Request())
+
+    def insertion_baseline(self):
+        time.sleep(0.3)
+        end = time.monotonic() + 2.0
+        while True:
+            recent = [self.vertical_force(f) for t, f in list(self.wrench_vector) if time.monotonic() - t < 0.4]
+            if len(recent) >= 5:
+                return statistics.median(recent)
+            if time.monotonic() > end:
+                raise RuntimeError('No force readings on %s: insertion cannot be verified' % self.param('wrench_topic'))
+            time.sleep(0.05)
+
+    def probe(self, shift, bottom, start_depth=None):
+        """One force-monitored descent to `bottom` (m below the opening) at a sideways shift.
+
+        Optionally first moves (straight, same height) to the tip at start_depth below the
+        opening. Returns (stop depth or None, first resistance depth, peak force).
+        """
+        speed = self.param('insertion_velocity_scale')
+        if start_depth is not None:
+            self.move_to(self.tcp_at_port(-start_depth, shift=shift), cartesian=True, velocity_scale=speed*3)
+        self.insert_baseline = self.insertion_baseline()
+        self.insert_first, self.insert_stop, self.insert_peak = None, None, 0.0
+        # Only as deep as the collision model allows (finger boxes are not measured): a partial
+        # Cartesian path is not executed, so shorten the press to its collision-free part.
+        start = self.insert_opening - self.tcp_now()[0][2]
+        wanted = bottom
+        while True:
+            try:
+                self.move_to(self.tcp_at_port(-bottom, shift=shift), cartesian=True, velocity_scale=speed,
+                             execute=False)
+                break
+            except RuntimeError as ex:
+                # Incomplete: collision-free up to that fraction. Leaving the line: the planner
+                # swerves around a collision on it. Step back 1 mm at a time (plan-only).
+                found = re.search(r'Cartesian path incomplete \(([0-9.]+)\)', str(ex))
+                if (not found and 'leaves the straight line' not in str(ex)) or bottom - start < 0.003:
+                    raise
+                limit = start + float(found.group(1))*(bottom - start) - 0.0005 if found else bottom
+                bottom = min(limit, bottom - 0.001)
+        if bottom < wanted - 1e-4:
+            self.get_logger().info('Press limited to %.1f mm below the opening by the collision model'
+                                   % (1000*bottom))
+        self.insert_bottom = bottom
+        self.insert_armed = True
+        try:
+            self.move_to(self.tcp_at_port(-bottom, shift=shift), cartesian=True, velocity_scale=speed)
+        except RuntimeError:
+            if self.insert_stop is None:
+                raise
+        finally:
+            time.sleep(0.2)   # let the peak after the stop be seen
+            self.insert_armed = False
+        if self.insert_stop is not None:
+            self.call(self.rearm, Trigger.Request())
+        return self.insert_stop, self.insert_first, self.insert_peak
+
+    def search_points(self):
+        """Sideways shifts (m, base x/y) on a grid within insertion_search_radius, nearest first."""
+        step, radius = self.param('insertion_search_step'), self.param('insertion_search_radius')
+        if step <= 0.0 or radius <= 0.0:
+            return []
+        n = int(radius/step)
+        points = [(i*step, j*step) for i in range(-n, n + 1) for j in range(-n, n + 1)
+                  if (i or j) and math.hypot(i*step, j*step) <= radius + 1e-9]
+        return sorted(points, key=lambda p: (math.hypot(*p), math.atan2(p[1], p[0])))
+
+    def force_insert(self):
+        """Slow descent into the port, verified only by the wrist force sensor.
+
+        Stops when the push-back passes insertion_stop_force. Seated = stopped about
+        insertion_depth deeper than where the plug meets the box surface. A stop near the
+        opening is the plug on the box surface: lift 2 mm, shift sideways on a small grid
+        (insertion_search_step / _radius) and press again, until the plug drops in. A stop
+        partway in the seat window is also searched. No resistance at all, or no
+        hole in the search area, lifts the plug out and fails.
+        """
+        opening = self.tcp_at_port(0.0).pose.position.z   # TCP z with the tip at the opening
+        try:
+            r = self.tf.lookup_transform(self.param('frame'), 'tool0', rclpy.time.Time()).transform.rotation
+        except Exception as ex:
+            raise RuntimeError(f'No tool0 transform for the force check: {ex}')
+        self.insert_q = q_normalise((r.x, r.y, r.z, r.w))
+        self.insert_opening = opening
+        self.get_logger().info('%s insertion: stop force %.0f N' % (self.connector_type, self.stop_force()))
+        depth, tolerance = self.param('insertion_depth'), self.param('insertion_seat_tolerance')
+        mm = lambda v: 1000.0*v if v is not None and math.isfinite(v) else float('nan')
+        learned = getattr(self, 'learned_shift', (0.0, 0.0))
+        extra = self.param('insertion_search_extra')
+        # From align height (with a learned shift, first across at that height), down past the
+        # expected seat by insertion_first_reach: the real tip height is not measured.
+        reach = depth + extra + self.param('insertion_first_reach')
+        stop, first, peak = self.probe(learned, reach,
+                                       None if learned == (0.0, 0.0) else -self.param('align_height'))
+        entry = self.param('insertion_entry_travel')
+        detail = lambda: 'peak %.1f N, first resistance at %s mm' % (
+            self.insert_peak, '%.1f' % mm(self.insert_first) if self.insert_first is not None else 'none')
+        problem = None
+        if stop is None:
+            if first is not None and self.insert_bottom - first >= entry:
+                # Went in past the first resistance but the press was cut short by the model.
+                self.finish_insert(learned, 'moved %.1f mm after the first resistance (at %.1f mm) to the press '
+                                   'limit %.1f mm without the stop force: in the opening, not checked for the seat '
+                                   '(%s)' % (mm(self.insert_bottom - first), mm(first), mm(self.insert_bottom), detail()))
+                return
+            problem = ('No contact: the plug tip went %.1f mm below the expected opening without reaching '
+                       '%.0f N (%s). Check plug_tip_offset and the port height' % (mm(self.insert_bottom),
+                       self.stop_force(), detail()))
+        elif not math.isfinite(stop):
+            problem = 'Force stop, but the TCP position is unknown (%s)' % detail()
+        elif first is not None and stop - first >= entry:
+            # Kept moving after the first resistance: went into the opening, then seated.
+            self.finish_insert(learned, 'moved %.1f mm after the first resistance (at %.1f mm), stopped at '
+                               '%.1f mm below the expected opening (%s)' % (mm(stop - first), mm(first), mm(stop), detail()))
+            return
+        else:
+            # Not in: the plug is on the box surface (or the port rim). Search around it. The
+            # surface is where the push-back started (a springy RJ45 latch keeps moving after).
+            self.insert_surface = first if first is not None and math.isfinite(first) else stop
+            self.get_logger().warn('Plug stopped at %.1f mm (%s): on the box surface, not in the port; '
+                                   'searching around the target' % (mm(stop), detail()))
+            above = self.insert_surface - 0.002     # tip 2 mm above the surface
+            previous = learned
+            for shift in self.search_points():
+                if self.cancel.is_set():
+                    raise RuntimeError('Stopped during the port search')
+                total = (learned[0] + shift[0], learned[1] + shift[1])
+                # Straight up 2 mm off the surface, across at that height, then press.
+                self.move_to(self.tcp_at_port(-above, shift=previous), cartesian=True,
+                             velocity_scale=self.param('insertion_velocity_scale')*3)
+                previous = total
+                stop, first, peak = self.probe(total, self.insert_surface + depth + extra, above)
+                if stop is None:
+                    gone = depth + self.param('insertion_search_extra')
+                    self.finish_insert(total, 'went %.1f mm below the surface without the stop force (%s): '
+                                       'in the opening' % (mm(gone), detail()))
+                    return
+                if math.isfinite(stop) and stop - self.insert_surface >= depth - tolerance:
+                    self.finish_insert(total, 'stopped %.1f mm below the box surface, expected %.1f +/- %.1f mm '
+                                       '(%s)' % (mm(stop - self.insert_surface), mm(depth), mm(tolerance), detail()))
+                    return
+            problem = ('Plug did not drop into the port anywhere within %.1f mm of the target (%d tries; last: %s). '
+                       'Check port_offset and the plug orientation (keying)'
+                       % (mm(self.param('insertion_search_radius')), len(self.search_points()) + 1, detail()))
+        self.get_logger().error('Insertion check failed: ' + problem + '; lifting the plug out')
+        try:
+            self.move_to(self.tcp_at_port(self.param('align_height')), cartesian=True,
+                         velocity_scale=self.param('insertion_velocity_scale')*3)
+        except Exception as ex:
+            problem += f'; lifting out failed too: {ex}'
+        raise InsertionCheckFailed(problem)
+
+    def finish_insert(self, shift, text):
+        tcp, _ = self.tcp_now()
+        self.seated.pose.position.x, self.seated.pose.position.y = tcp[0], tcp[1]
+        self.seated.pose.position.z = tcp[2]
+        if shift != (0.0, 0.0):
+            # Same error next time (this session): start there. Make it permanent with port_offset.
+            self.learned_shift = shift
+            offset = [float(v) for v in self.param('port_offset')]
+            text += ('; found %+.1f, %+.1f mm from the target: set port_offset: [%.4f, %.4f] to start there'
+                     % (1000*shift[0], 1000*shift[1], offset[0] + shift[0], offset[1] + shift[1]))
+        self.get_logger().info('Inserted (force check): ' + text)
+
     def descend_to_contact(self):
-        """Straight down until the finger tips touch the table, then back off and grip there."""
+        """Straight down until the finger tips touch the table, stop there (optional back-off) and grip."""
         expected = self.param('table_z') + self.param('tcp_above_fingertips')  # TCP z at table contact
         start = copy.deepcopy(self.grasp)
         start.pose.position.z = expected + self.param('contact_start_height')
@@ -539,18 +876,30 @@ class MissionController(Node):
             if not math.isfinite(self.contact_z):
                 raise RuntimeError('Contact detected but the TCP position is unknown')
             self.call(self.rearm, Trigger.Request())
-            back = copy.deepcopy(self.grasp)
-            back.pose.position.z = self.contact_z + self.param('contact_backoff')
-            self.move_to(back, cartesian=True, velocity_scale=self.param('contact_velocity_scale'))
-        finally:
+            backoff = self.param('contact_backoff')
+            if backoff > 0.0:
+                back = copy.deepcopy(self.grasp)
+                back.pose.position.z = self.contact_z + backoff
+                self.move_to(back, cartesian=True, velocity_scale=self.param('contact_velocity_scale'))
+                grip_z = back.pose.position.z
+            else:
+                # Stay where the arm stopped on contact: grip there, no further motion.
+                time.sleep(0.2)
+                grip_z = self.tcp_now()[0][2]
+        except Exception:
             self.table_contact.call_async(SetBool.Request(data=False))
+            raise
+        # Table contact stays allowed until the lift: the fingers rest on (and in the model,
+        # slightly in) the table while gripping, and the lift must start from there.
         error = self.contact_z - expected
         self.get_logger().info('Finger tips on the table at TCP z %.4f m (%+.1f mm from the model)'
                                % (self.contact_z, 1000*error))
         if error > self.param('contact_early_margin'):
             raise RuntimeError('Contact %.0f mm above the expected table: probably a finger on the cable. '
                                'Not gripping' % (1000*error))
-        self.grasp.pose.position.z = back.pose.position.z
+        self.get_logger().info('Gripping at TCP z %.4f m (stopped on contact)' % grip_z
+                               if self.param('contact_backoff') <= 0.0 else 'Gripping at TCP z %.4f m' % grip_z)
+        self.grasp.pose.position.z = grip_z
 
     def log_grasp(self, label):
         p, q = self.grasp.pose.position, self.grasp.pose.orientation
@@ -571,11 +920,20 @@ class MissionController(Node):
         if stage == 'home':
             if self.param('start_home'):
                 self.call(self.named, MoveToNamed.Request(name='home', execute=True))
+            wait = float(self.param('home_wait'))
+            if wait > 0.0:
+                self.get_logger().info('At home: waiting %.0f s before the scan' % wait)
+                end = time.monotonic() + wait
+                while time.monotonic() < end:
+                    if self.cancel.is_set():
+                        raise RuntimeError('Stopped while waiting at home')
+                    time.sleep(0.1)
+            try:
+                self.scan_reference = self.tcp_now()
+            except RuntimeError:
+                self.scan_reference = None
         elif stage == 'scan_workspace':
-            scan_after = self.get_clock().now().nanoseconds
-            self.box = self.observe_box(scan_after)
-            self.update_scene(self.box)
-            msg = self.observe_cable(scan_after)
+            msg = self.scan_with_fallback()
             self.cable_scan = msg
             self.grasp = self.grasp_in_base(msg)
             self.connector_type = msg.connector_type
@@ -588,7 +946,8 @@ class MissionController(Node):
             # Close-up: much better position and direction than the view from home.
             g = self.grasp.pose.position
             msg = self.observe_cable(self.depth_after_ns, near=(g.x, g.y), need_direction=False)
-            self.grasp = self.grasp_in_base(msg)
+            o = self.grasp.pose.orientation
+            self.grasp = self.grasp_in_base(msg, reference=(o.x, o.y, o.z, o.w))
             self.connector_type = msg.connector_type
             self.log_grasp('Close-up')
             self.get_logger().info(f'Close-up: {msg.connector_type} grasp refined')
@@ -610,6 +969,8 @@ class MissionController(Node):
             lift = copy.deepcopy(self.grasp)
             lift.pose.position.z = getattr(self, 'above_height', self.param('waypoint_height'))
             self.move_to(lift, cartesian=True)
+            if self.param('contact_descent'):
+                self.call(self.table_contact, SetBool.Request(data=False))
         elif stage == 'move_fixture':
             # Waypoint 2: above the box from the scan, gripper still pointing down.
             self.move_to(self.above_box_pose())
@@ -621,38 +982,71 @@ class MissionController(Node):
                 self.box = self.observe_box(self.depth_after_ns)
                 self.update_scene(self.box)
                 self.port = self.detected_port(self.depth_after_ns)
-            xyz = self.port[0]
-            self.get_logger().info('%s port at (%.3f, %.3f, %.3f)' % (self.connector_type, *xyz))
+            dx, dy = (float(v) for v in self.param('port_offset'))
+            x, y, z = self.port[0]
+            self.port = ((x + dx, y + dy, z), self.port[1])
+            self.get_logger().info('%s port at (%.3f, %.3f, %.3f), insertion target (%.3f, %.3f) with port_offset'
+                                   % (self.connector_type, x, y, z, x + dx, y + dy))
         elif stage == 'move_insert':
-            # Turn the gripper once, here, high above the port; the rest is straight
-            # down. Test each heading first so a blocked one never starts moving.
-            # follow_up = the descent, so the arm configuration suits both moves.
-            reason = 'no heading'
-            for q in self.port_headings():
-                staging, _ = self.staging_above_port(q)
-                # To the align height: the whole descent before contact is allowed.
+            # Turn the gripper once, high above the port; the rest is straight down. Tried in
+            # order, each tested plan-only first so a blocked one never starts moving:
+            #   per heading (far side, then robot side if allowed): staging 10 cm, 5 cm, 0 cm
+            #   above the pre-insert pose with the whole descent checked as a straight line;
+            #   then per heading: free-space move to the pre-insert pose, no straight-line check
+            #   (pre_insert falls back to free-space moves if the straight descent is blocked).
+            headings = self.port_headings()
+            if not self.param('port_reverse_fallback'):
+                headings = headings[:1]
+            clearances = []
+            for c in (self.param('staging_clearance'), 0.05, 0.0):
+                if all(abs(c - d) > 1e-4 for d in clearances):
+                    clearances.append(c)
+            attempts = [(k, q, c, True) for k, q in enumerate(headings) for c in clearances]
+            attempts += [(k, q, 0.0, False) for k, q in enumerate(headings)]
+            reasons = []
+            for k, q, clearance, line in attempts:
+                staging, _ = self.staging_above_port(q, clearance)
                 a, b = staging.pose.position, self.tcp_at_port(self.param('align_height'), q).pose.position
-                follow_up = (b.x - a.x, b.y - a.y, b.z - a.z)
+                follow_up = (b.x - a.x, b.y - a.y, b.z - a.z) if line else None
                 try:
                     self.move_to(staging, follow_up=follow_up, execute=False)
                 except RuntimeError as ex:
-                    reason = str(ex)
+                    reasons.append(str(ex))
                     continue
                 self.move_to(staging, follow_up=follow_up)
                 self.port = (self.port[0], q)
+                self.used_clearance = clearance
+                self.straight_checked = line
+                side = 'far' if (k == 0) != bool(self.param('port_flip_' + self.connector_type)) else 'robot'
+                self.get_logger().info('Inserting %s from the %s side%s; %s' % (
+                    self.connector_type, side, '' if k == 0 else ' (preferred side unreachable: PLUG TURNED 180 DEG)',
+                    'staging %.0f mm above, straight descent checked' % (1000*clearance) if line
+                    else 'free-space move to the pre-insert pose (no straight descent possible)'))
                 break
             else:
-                raise RuntimeError(f'Port cannot be reached in either heading: {reason}')
+                raise RuntimeError('Port cannot be reached in any heading or way: ' +
+                                   (reasons[-1] if reasons else 'no heading'))
         elif stage == 'pre_insert':
-            # Straight down from the staging pose: plug already pointing at the port.
-            self.move_to(self.tcp_at_port(self.param('pre_insert_height')), cartesian=True)
-            self.move_to(self.tcp_at_port(self.param('align_height')), cartesian=True)
+            # Straight down from the staging pose: plug already pointing at the port. If the
+            # straight line cannot be planned, collision-checked free-space moves instead
+            # (only the force-checked press into the port must be straight).
+            pre, align = self.tcp_at_port(self.param('pre_insert_height')), self.tcp_at_port(self.param('align_height'))
+            for target in (pre, align):
+                try:
+                    self.move_to(target, cartesian=True, execute=False)
+                    self.move_to(target, cartesian=True)
+                except RuntimeError as ex:
+                    self.get_logger().warn(f'Straight descent not possible ({ex}); free-space move instead')
+                    self.move_to(target)
         elif stage == 'insert':
             self.call(self.contact, SetBool.Request(data=True))
             self.seated = self.tcp_at_port(-self.param('insertion_depth'))
             try:
-                self.move_to(self.seated, cartesian=True,
-                             velocity_scale=self.param('insertion_velocity_scale'))
+                if self.param('insertion_force_check'):
+                    self.force_insert()
+                else:
+                    self.move_to(self.seated, cartesian=True,
+                                 velocity_scale=self.param('insertion_velocity_scale'))
             except Exception:
                 self.contact.call_async(SetBool.Request(data=False))
                 raise
@@ -674,6 +1068,70 @@ class MissionController(Node):
         self.publish_status()
         return f'{stage} succeeded; next={self.sequence.next_step}'
 
+    def perform_with_retries(self, report=None, give_up=None):
+        """perform() for the next stage, retried up to stage_retries times.
+
+        Not retried after a stop/cancel or when give_up(error) is true. The final error
+        names the stage, the number of attempts and the last reason.
+        """
+        stage = self.sequence.next_step
+        retries = max(0, int(self.param('stage_retries')))
+        for attempt in range(retries + 1):
+            try:
+                return self.perform()
+            except Exception as ex:
+                reason = str(ex)
+                if (self.cancel.is_set() or self.sequence.failed or isinstance(ex, InsertionCheckFailed)
+                        or (give_up and give_up(ex))):
+                    raise
+                if attempt == retries:
+                    raise RuntimeError(f'{stage} failed after {retries + 1} attempts: {reason}') from ex
+                self.get_logger().warn(f'{stage} failed (attempt {attempt + 1} of {retries + 1}): {reason}; retrying')
+                if report:
+                    report(f'{stage} (retry {attempt + 1}/{retries}: {reason})')
+                self.recover_robot(stage, reason)
+                if self.rearm.service_is_ready():
+                    try:
+                        self.call(self.rearm, Trigger.Request())
+                    except Exception:
+                        pass
+                end = time.monotonic() + float(self.param('retry_delay'))
+                while time.monotonic() < end and not self.cancel.is_set():
+                    time.sleep(0.05)
+                if self.cancel.is_set():
+                    raise RuntimeError(f'{stage} stopped during retry; last error: {reason}') from ex
+
+    def recover_robot(self, stage, reason):
+        """Real UR5e between retries: if the robot program stopped, resend it, unless the robot
+        is in a protective/emergency stop (then fail: the operator must check and unlock)."""
+        if self.program_running is not False:
+            return   # running, or not a real robot (no program topic)
+        mode = ''
+        if self.safety_mode is not None and self.safety_mode.service_is_ready():
+            try:
+                from ur_dashboard_msgs.srv import GetSafetyMode
+                reply = self.wait(self.safety_mode.call_async(GetSafetyMode.Request()), 10.0)
+                mode = reply.answer or str(reply.safety_mode.mode)
+                if reply.safety_mode.mode not in (1, 2):   # not NORMAL / REDUCED
+                    raise RuntimeError(f'Robot stopped during {stage}: {mode}. Check the robot, then '
+                                       f'scripts/cablebot.sh robot-unlock and run again (last error: {reason})')
+            except RuntimeError:
+                raise
+            except Exception:
+                pass
+        self.get_logger().warn(f'Robot program not running during {stage} ({mode or "safety mode unknown"}); '
+                               'resending it')
+        if not self.resend_program.service_is_ready():
+            raise RuntimeError(f'Robot program stopped during {stage} and cannot be resent: {reason}')
+        self.call(self.resend_program, Trigger.Request())
+        end = time.monotonic() + 15.0
+        while time.monotonic() < end and not self.cancel.is_set():
+            if self.program_running:
+                time.sleep(1.0)
+                return
+            time.sleep(0.2)
+        raise RuntimeError(f'Robot program stopped during {stage} and did not restart: {reason}')
+
     def stop_pending(self):
         if not rclpy.ok():
             return
@@ -687,7 +1145,7 @@ class MissionController(Node):
             response.message = 'Mission busy'
             return response
         try:
-            response.message = self.perform()
+            response.message = self.perform_with_retries()
             response.success = True
         except Exception as ex:
             self.sequence.fail()
@@ -710,6 +1168,8 @@ class MissionController(Node):
                 self.stop_future = None
             if self.rearm.service_is_ready():
                 self.call(self.rearm, Trigger.Request())
+            if self.table_contact.service_is_ready():
+                self.call(self.table_contact, SetBool.Request(data=False))
             self.sequence = Sequence()
             self.cable_scan = self.box = self.port = self.grasp = self.seated = self.connector_type = None
             response.success = True
@@ -750,12 +1210,15 @@ class MissionController(Node):
                     self.sequence.restart()
                     continue
                 handle.publish_feedback(ExecuteTask.Feedback(stage=stage))
+                # Repeat mode ends cleanly when no further cable is observed (no retries).
+                no_more_cables = lambda ex, stage=stage: (stage == 'scan_workspace' and self.sequence.cycle > 0
+                                                          and 'No fresh' in str(ex))
                 try:
-                    self.perform()
+                    self.perform_with_retries(
+                        report=lambda text: handle.publish_feedback(ExecuteTask.Feedback(stage=text)),
+                        give_up=no_more_cables)
                 except RuntimeError as ex:
-                    # Repeat mode ends cleanly when no further cable is observed.
-                    if (stage == 'scan_workspace' and self.sequence.cycle > 0
-                            and 'No fresh' in str(ex)):
+                    if no_more_cables(ex):
                         self.sequence.index = len(STEPS)
                         break
                     raise

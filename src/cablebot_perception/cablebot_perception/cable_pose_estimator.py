@@ -28,7 +28,7 @@ from geometry_msgs.msg import TransformStamped
 from tf2_ros import Buffer, TransformBroadcaster, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 from cablebot_interfaces.msg import BoxDetection, ConnectorDetection, PortDetection
-from .scene_detection import Settings, detect_scene, rect_corners, to_local
+from .scene_detection import Settings, detect_scene, local_plug_direction, rect_corners, to_local
 
 
 def yaw_quaternion(yaw):
@@ -60,7 +60,11 @@ class CablePoseEstimator(Node):
                         min_depth=0.15, max_depth=1.5, box_length=0.20, box_width=0.08, box_top=0.12,
                         black_max_value=65, plug_tip_offset=0.028, default_connector_type='',
                         detector='geometric', yolo_cable_topic='/yolo/cable_pose', yolo_port_topic='/yolo/port_pose',
-                        yolo_max_age=1.0, yolo_match_distance=0.03, depth_box=True)
+                        yolo_max_age=1.0, yolo_match_distance=0.03, depth_box=True,
+                        # YOLO mode: when YOLO reports no cable for yolo_max_age, publish the
+                        # geometric cable instead (found from the dark wire; plug at its wider or
+                        # labelled end). Type: the YOLO type last seen there, else default_connector_type.
+                        geometric_cable_fallback=True)
         for key, value in defaults.items():
             self.declare_parameter(key, value)
         get = lambda name: self.get_parameter(name).value
@@ -97,7 +101,10 @@ class CablePoseEstimator(Node):
         # Live TF frames for what the D435 sees now (RViz fades them when detection stops).
         self.broadcaster = TransformBroadcaster(self)
         self.create_timer(0.02, self.process_pending)
-        self.counts = dict(frames=0, box=0, cables=0, ports=0, yolo_in=0, yolo_tf_dropped=0)
+        self.counts = dict(frames=0, box=0, cables=0, ports=0, yolo_in=0, yolo_tf_dropped=0,
+                           with_direction=0, direction_fallback=0, geometric_cables=0)
+        self.last_yolo_cable = -1e9
+        self.yolo_cable_types = deque(maxlen=50)   # (time, (x, y), type) of recent YOLO cables
         self.create_timer(5.0, self.report)
         self.yolo_queue = deque(maxlen=100)
         self.last_scene = None   # (time s, scene) from the geometric detection
@@ -125,7 +132,10 @@ class CablePoseEstimator(Node):
         text = 'last 5 s: %d frames processed; published box %d, cables %d, ports %d' % (
             c['frames'], c['box'], c['cables'], c['ports'])
         if self.yolo:
-            text += '; YOLO detections in %d, dropped for missing camera TF %d' % (c['yolo_in'], c['yolo_tf_dropped'])
+            text += ('; YOLO detections in %d, dropped for missing camera TF %d; cables with plug direction %d '
+                     '(%d from the local fallback); geometric cables used (YOLO saw none) %d'
+                     % (c['yolo_in'], c['yolo_tf_dropped'], c['with_direction'], c['direction_fallback'],
+                        c['geometric_cables']))
         if c['frames'] == 0:
             text += ' (no synchronised colour+depth frames with camera TF: check the D435 and TF)'
         self.get_logger().info(text)
@@ -263,6 +273,7 @@ class CablePoseEstimator(Node):
         if direction is not None:
             yaw, z = direction
             out.orientation_resolved = True
+            self.counts['with_direction'] += 1
         for pose in (out.connector_pose, out.grasp_pose):
             pose.position.x, pose.position.y, pose.position.z = grasp[0], grasp[1], z
             o = pose.orientation
@@ -270,6 +281,8 @@ class CablePoseEstimator(Node):
         self.pub.publish(out)
         self.publish_frame('detected_cable', out.header.stamp, out.grasp_pose)
         self.counts['cables'] += 1
+        self.last_yolo_cable = self.now_s()
+        self.yolo_cable_types.append((self.last_yolo_cable, grasp, msg.connector_type))
 
     def plug_direction(self, plug):
         """Plug direction at a YOLO plug position, from the geometric cable outline passing it.
@@ -291,7 +304,13 @@ class CablePoseEstimator(Node):
             if gap <= limit and (best is None or gap < best[0]):
                 best = (gap, points, cable)
         if best is None:
-            return None
+            # No accepted geometric cable at the plug (cut by the image edge, odd shape, a dark
+            # mark nearby...): use the cable-coloured pixels around the plug itself.
+            yaw = local_plug_direction(scene.get('dark', ()), plug, self.settings.tip_axis_window)
+            if yaw is None:
+                return None
+            self.counts['direction_fallback'] += 1
+            return yaw, self.settings.table_z + self.settings.plug_center_height
         _, points, cable = best
         local = points[np.linalg.norm(points - plug, axis=1) < self.settings.tip_axis_window]
         if len(local) < 3:
@@ -338,7 +357,16 @@ class CablePoseEstimator(Node):
                 pose.position.x, pose.position.y, pose.position.z = float(cable['grasp'][0]), float(cable['grasp'][1]), float(cable['z'])
                 o = pose.orientation
                 o.x, o.y, o.z, o.w = yaw_quaternion(cable['yaw'])
-            if not self.yolo:
+            fallback = (self.yolo and index == 0 and self.get_parameter('geometric_cable_fallback').value
+                        and self.now_s() - self.last_yolo_cable > float(self.get_parameter('yolo_max_age').value))
+            if fallback:
+                # YOLO missed the plug: the type YOLO last gave near here (10 s), else the default.
+                recent = [kind for t, xy, kind in self.yolo_cable_types
+                          if self.now_s() - t < 10.0 and math.dist(xy, cable['grasp']) < 0.05]
+                if recent:
+                    msg.connector_type = recent[-1]
+                self.counts['geometric_cables'] += 1
+            if not self.yolo or fallback:
                 self.pub.publish(msg)
                 if index == 0:
                     self.publish_frame('detected_cable', stamp, msg.grasp_pose)

@@ -60,10 +60,11 @@ cable_pose_estimator:
 
 yolo_detector:
   ros__parameters:
-    min_confidence: 0.5          # YOLO detections (cables and ports) below this are ignored
+    min_confidence: 0.3          # YOLO detections (cables and ports) below this are ignored
 
 mission_controller:
   ros__parameters:
+    min_confidence: 0.3           # detections (cable, box, ports) below this are ignored; match yolo_detector
     open_width: 0.04
     closed_width: 0.0
     grip_effort: 10.0
@@ -72,7 +73,8 @@ mission_controller:
     require_cable_direction: true  # never approach without the plug direction (no detection = clear failure)
     contact_descent: true          # stop the grasp descent when the finger tips touch the table (wrist force)
     contact_force_threshold: 4.0   # N change from the resting reading (rest noise about 0.3 N; light press 10-15 N)
-    contact_backoff: 0.001         # m up after contact, then grip
+    contact_backoff: 0.0           # m up after contact; 0 = stop on contact and grip there
+    grasp_tip_shift: 0.005         # m, grip point moved toward the plug tip (real USB-A gripped 5 mm behind)
     grasp_min_tcp_height: 0.014   # m; finger tips are 0.010 below the TCP: keep them 4 mm off the table
     operation_timeout: 180.0      # s; the pendant speed slider stretches real moves
     observation_timeout: 8.0
@@ -83,15 +85,37 @@ mission_controller:
     port_source: detection        # detection or urdf (fixed frames below)
     gripper_interface: action     # action (measured width) or control (Teensy OPEN/CLOSE)
     start_home: true
+    home_wait: 10.0               # s: wait at home after the home move, then scan the workspace
     repeat: false                 # true: next cable after return_home until none seen
+    stage_retries: 3              # a failed stage is tried again this many times, then the mission fails
+    scan_fallback_offsets: [0.0, 0.0, -0.10, -0.15, 0.0, -0.10]  # nothing seen from home: look again 10 cm lower, then also 15 cm toward the robot (dx, dy, dz per pose)
+    retry_delay: 1.0              # s between attempts
     port_frame_usb_a: port_usb_a
     port_frame_rj45: port_rj45
+    port_offset: [0.0, 0.0]     # m, base_link x/y added to the port target: measured tip-to-opening gap
+    port_flip_usb_a: false       # true: insert from the robot side (plug arrived the wrong way round)
+    port_flip_rj45: false
+    port_reverse_fallback: true   # far side first; robot side only if the far side is out of reach (plug arrives turned 180 deg)
     port_grasp_rpy: [0.0, 1.5708, 0.0]  # [0, -1.5708, 0] if the plug tip points along +tool x
     plug_tip_offset: 0.028        # m, TCP to plug tip  [MEASURE]
     pre_insert_height: 0.03       # m, tip above port after the rotating free-space move
     align_height: 0.005           # m, tip above port after the Cartesian align
     insertion_depth: 0.010        # m, tip below the port opening when seated
-    insertion_velocity_scale: 0.01
+    insertion_velocity_scale: 0.003  # slow: the arm must stop soon after the force rises
+    # Force-verified insertion: only the wrist force sensor decides whether the plug is in.
+    insertion_force_check: true
+    insertion_stop_force: 15.0      # N push-back: stop (seated, or hit something)
+    insertion_stop_force_usb_a: 15.0  # N for USB-A
+    insertion_stop_force_rj45: 25.0   # N for RJ45: its latch needs more force to click
+    insertion_contact_force: 2.0    # N: first resistance, logged
+    insertion_max_force: 40.0       # N: peak above this is reported
+    insertion_surface_depth: 0.002  # m: stop this close to the opening = plug on the box surface, not in the port
+    insertion_seat_tolerance: 0.003 # m: seated if the stop is within this of insertion_depth
+    insertion_search_extra: 0.002   # m searched past insertion_depth for the seating stop
+    insertion_search_step: 0.001   # m between sideways tries when the plug lands on the box surface
+    insertion_search_radius: 0.004 # m: farthest sideways try from the target (0 = no search)
+    insertion_first_reach: 0.010   # m: first press goes this much past the expected seat (tip height not measured)
+    insertion_entry_travel: 0.006  # m moved after the first resistance = went into the opening (real surface: USB-A 0.8 mm, RJ45 latch 4.2 mm)
     retreat_height: 0.03          # m, straight up after release
 
 motion_controller:
@@ -123,15 +147,15 @@ motion_controller:
     ik_timeout: 0.5
     cartesian_velocity_scale: 0.03  # slower for alignment/insertion
     # Named joint targets for /motion/named (radians, UR joint order).
-    # Home = the team's scan pose (2026-11-17): [-0.30, -78.33, 54.19, -65.85, -90.11, -0.49]
-    # deg; pendant (129.09, -544.44, 200.00) mm = flange about [0.544, 0.130, 0.640] m, tool down.
+    # Home = the team's scan pose (2026-11-24): [2.10, -102.55, 78.16, -65.59, -90.00, 1.89] deg;
+    # pendant (145.83, -360.00, 200.00) mm, r (0.003, -3.135, 0.001) = flange about [0.359, 0.147, 0.640] m, tool down.
     named_target_names: [home]
-    named_targets.home: [-0.0052, -1.3671, 0.9458, -1.1493, -1.5727, -0.0086]
+    named_targets.home: [0.0367, -1.7898, 1.3641, -1.1448, -1.5708, 0.0330]
     payload_geometry_configured: false
     # Held-connector box in the TCP frame (plug body + tip, tip along -x).
     # Placeholder USB-A plug: measure before enabling on the real robot.
     payload_dimensions: [0.044, 0.018, 0.009]
-    payload_offset: [-0.006, 0.0, 0.0]
+    payload_offset: [-0.001, 0.0, 0.0]   # -0.006 + grasp_tip_shift 0.005: the box ends at the plug tip (23 mm from the TCP)
     touch_links: [gripper_tcp, gripper_jaws_link, gripper_body_link, gripper_base_link, tool0]  # missing links are ignored
     insertion_contact_objects: [backplate, pc_case]  # only the plug may touch these, only during insert
 

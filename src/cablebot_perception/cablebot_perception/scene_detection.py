@@ -164,8 +164,11 @@ def _end_points(xy):
     return hull[i], hull[j], float(d[i, j])
 
 
-def find_cables(image, value, points, rays, rotation, translation, box, settings):
-    """Cables on the table: plug tip, direction and grasp point. Sorted nearest the base first."""
+def find_cables(image, value, points, rays, rotation, translation, box, settings, dark=None):
+    """Cables on the table: plug tip, direction and grasp point. Sorted nearest the base first.
+
+    dark (list): if given, receives every cable-coloured pixel's table position (subsampled),
+    before any shape test, for the YOLO plug-direction fallback."""
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     label_masks = {name: cv2.inRange(hsv, np.array(low, np.uint8), np.array(high, np.uint8)) > 0
                    for name, (low, high) in settings.labels.items()}
@@ -191,6 +194,9 @@ def find_cables(image, value, points, rays, rotation, translation, box, settings
         lx, ly = to_local(ground, box['center'], box['yaw'])
         reach = 0.03
         foreground &= ~((np.abs(lx) < box['size'][0]/2 + reach) & (np.abs(ly) < box['size'][1]/2 + reach))
+    if dark is not None:
+        pixels = ground[foreground]
+        dark.extend(pixels[:: max(1, len(pixels)//6000)])
     cables = []
     for component in _largest_components(foreground, 12):
         xy = ground[component]
@@ -287,5 +293,32 @@ def detect_scene(image, depth_m, intrinsics, rotation, translation, settings=Non
     points = (rays*depth[..., None]) @ rotation.T + translation
     value = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)[..., 2]
     box = find_box(points, settings)
-    return dict(box=box, ports=find_ports(value, points, box, settings),
-                cables=find_cables(image, value, points, rays, rotation, translation, box, settings))
+    dark = []
+    cables = find_cables(image, value, points, rays, rotation, translation, box, settings, dark)
+    return dict(box=box, ports=find_ports(value, points, box, settings), cables=cables,
+                dark=np.asarray(dark, float).reshape(-1, 2))
+
+
+def local_plug_direction(dark, plug, window=0.05, body=0.10, min_points=15):
+    """Plug direction from the cable-coloured pixels around a plug position (fallback).
+
+    The axis is the main direction of the dark pixels within `window` of the plug; it points
+    away from the cable body (the dark pixels within `body`, which lie mostly on the cable
+    side). Returns yaw (rad) or None."""
+    dark = np.asarray(dark, float).reshape(-1, 2)
+    if len(dark) < min_points:
+        return None
+    distance = np.linalg.norm(dark - plug, axis=1)
+    near = dark[distance < window]
+    if len(near) < min_points:
+        return None
+    _, singular, vt = np.linalg.svd(near - near.mean(axis=0), full_matrices=False)
+    if singular[0] < 1.5*max(singular[1], 1e-9):
+        return None   # no clear direction (a blob, not a cable)
+    axis = vt[0]
+    around = dark[distance < body]
+    if abs(np.dot(around.mean(axis=0) - plug, axis)) < 0.005:
+        return None   # cable body not on one side: cannot tell the tip
+    if np.dot(around.mean(axis=0) - plug, axis) > 0:
+        axis = -axis
+    return float(math.atan2(axis[1], axis[0]))

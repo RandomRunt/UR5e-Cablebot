@@ -2,12 +2,14 @@
 # One command, whole mission. Started through scripts/cablebot.sh sim-run or real-run.
 #   sim  : fake UR5e + rendered D435, runs straight through. RViz stays open until Ctrl-C.
 #   real : the UR5e from config/local/bringup.yaml. Refuses unless the operator's measurement
-#          settings are true and the devices are present; asks before moving, twice.
+#          settings are true and the devices are present; 5 s countdown, then the whole
+#          mission. --confirm asks for RUN before home and after the scan instead.
 # --exit stops everything when the mission ends. Ctrl-C stops the motion first.
 set -u
 mode="$1"; shift
 root="${CABLEBOT_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 exit_after=false
+confirm=false
 config_given=false
 config="$root/config/local/bringup.yaml"
 args=()
@@ -15,6 +17,7 @@ extra=" "
 for arg in "$@"; do
   case "$arg" in
     --exit) exit_after=true ;;
+    --confirm) confirm=true ;;
     bringup_config:=*) config="${arg#bringup_config:=}"; config_given=true ;;
     *) args+=("$arg"); extra+="$arg " ;;
   esac
@@ -107,8 +110,12 @@ ask_run() {
   local answer
   echo
   echo "$1"
-  read -r -p "Hand on the e-stop. Type RUN to continue, anything else stops: " answer
-  [ "$answer" = RUN ] || fail "not confirmed; nothing further was commanded"
+  # Read the keyboard, after discarding anything typed while waiting (an Enter pressed
+  # earlier would otherwise answer this prompt).
+  while read -r -t 0.2 -n 10000 _ </dev/tty; do :; done
+  read -r -p "Hand on the e-stop. Type RUN to continue, anything else stops: " answer </dev/tty
+  answer="$(tr -d '[:space:]' <<<"$answer")"
+  [ "$answer" = RUN ] || fail "not confirmed (got '${answer}'); nothing further was commanded"
 }
 step() {  # one mission stage through /mission/next
   local reply
@@ -124,15 +131,32 @@ show_position() {  # label, topic, pose field
 
 wait_until 'the robot and collision scene' 120 home_plans
 if [ "$mode" = real ]; then
-  given robot_mode:=fake || wait_until 'the robot program (if stuck: scripts/cablebot.sh robot-program)' 60 program_running
-  ask_run "The UR5e will move to HOME at velocity scale $speed. Speed slider low, area clear."
-  step home
-  sleep 2
-  step scan_workspace
-  echo "Detected in base_link (metres):"
-  show_position 'cable grasp' /cable_pose grasp_pose
-  show_position 'port box' /port_box_pose pose
-  ask_run "Check these against the real cable and box, and in RViz. Next: the full pick and insertion, no more stops."
+  if ! given robot_mode:=fake && ! program_running >/dev/null 2>&1; then
+    # Same as scripts/cablebot.sh robot-on + robot-program (pendant in Remote Control).
+    echo "Powering on the UR5e, releasing the brakes and sending the robot program..."
+    timeout 10 ros2 service call /dashboard_client/close_safety_popup std_srvs/srv/Trigger '{}' >/dev/null 2>&1
+    timeout 15 ros2 service call /dashboard_client/power_on std_srvs/srv/Trigger '{}' >/dev/null 2>&1
+    sleep 3
+    timeout 15 ros2 service call /dashboard_client/brake_release std_srvs/srv/Trigger '{}' >/dev/null 2>&1
+    sleep 6
+    timeout 15 ros2 service call /io_and_status_controller/resend_robot_program std_srvs/srv/Trigger '{}' >/dev/null 2>&1
+  fi
+  given robot_mode:=fake || wait_until 'the robot program (if stuck: scripts/cablebot.sh robot-on, then robot-program)' 60 program_running
+  if "$confirm"; then
+    ask_run "The UR5e will move to HOME at velocity scale $speed. Speed slider low, area clear."
+    step home
+    sleep 2
+    step scan_workspace
+    echo "Detected in base_link (metres):"
+    show_position 'cable grasp' /cable_pose grasp_pose
+    show_position 'port box' /port_box_pose pose
+    ask_run "Check these against the real cable and box, and in RViz. Next: the full pick and insertion, no more stops."
+  else
+    echo
+    echo "The UR5e runs the WHOLE mission at velocity scale $speed. Hand on the e-stop; Ctrl-C stops it."
+    for n in 5 4 3 2 1; do printf '\rStarting in %s s... ' "$n"; sleep 1; done
+    echo
+  fi
 else
   wait_until 'the rendered D435 and perception' 60 timeout 15 ros2 topic echo --once /port_box_pose
   wait_until 'the mission' 30 timeout 15 ros2 action info /execute_task

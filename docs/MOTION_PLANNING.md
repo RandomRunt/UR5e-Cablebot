@@ -90,9 +90,10 @@ Each free-space `/motion/move` and `/motion/named` request is planned like a UR 
 4. **OMPL RRTConnect** is the last resort, and the motion endpoint logs a warning when
    it is used. Its paths are random and longer.
 
-Home (`named_targets.home`) is the team's scan pose `[-0.30, -78.33, 54.19, -65.85, -90.11, -0.49]°`
-(2026-11-17; pendant 129.09, -544.44, 200.00 mm): flange about [0.544, 0.130, 0.640] m with the tool
-down, so the D435 sees the table. Its elbow is bent (+54°), the same side as the working posture.
+Home (`named_targets.home`) is the team's scan pose `[2.10, -102.55, 78.16, -65.59, -90.00, 1.89]°`
+(2026-11-24; pendant 145.83, -360.00, 200.00 mm, r 0.003, -3.135, 0.001): flange about
+[0.359, 0.147, 0.640] m with the tool down, so the D435 sees the table. Its elbow is bent (+78°), the
+same side as the working posture.
 
 Measured on the fake UR5e (demo, `velocity_scale:=0.5`): joint travel per cycle fell
 from about 50 rad, with RRT detours and occasional failures, to 20 rad. Total motion
