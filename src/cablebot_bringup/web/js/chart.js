@@ -1,4 +1,6 @@
-// Minimal scrolling line chart on a canvas: no dependencies, redraws only while visible.
+// Minimal scrolling line chart on a canvas: no dependencies. Draws only when a reading
+// arrives (at most once per animation frame), and only while its panel is open and the
+// chart is on screen; the debugging section is usually scrolled out of view.
 export class LineChart {
   // series: [{ name, colour }]; windowSeconds: time span shown.
   constructor({ series, windowSeconds = 20, unit = '' }) {
@@ -6,37 +8,54 @@ export class LineChart {
     this.windowSeconds = windowSeconds;
     this.unit = unit;
     this.points = [];  // [time s, [values]]
-    this.visible = true;
+    this.panelVisible = true;
+    this.onScreen = false;
+    this.pending = false;
     this.canvas = document.createElement('canvas');
     this.canvas.className = 'chart';
     this.legend = document.createElement('div');
     this.legend.className = 'legend';
     this.legend.innerHTML = series.map((s) =>
       `<span><i style="background:${s.colour}"></i>${s.name} <b data-series="${s.name}">–</b></span>`).join('');
+    this.values = series.map((s) => this.legend.querySelector(`[data-series="${s.name}"]`));
     this.element = document.createElement('div');
     this.element.className = 'chart-wrap';
     this.element.append(this.canvas, this.legend);
-    this.frame = this.frame.bind(this);
-    requestAnimationFrame(this.frame);
+    new IntersectionObserver(([entry]) => {
+      this.onScreen = entry.isIntersecting;
+      this.schedule();
+    }).observe(this.canvas);
+  }
+
+  // Set by the panel when it is collapsed or expanded.
+  set visible(value) {
+    this.panelVisible = value;
+    this.schedule();
   }
 
   push(values, time = performance.now() / 1000) {
     this.points.push([time, values]);
     const oldest = time - this.windowSeconds;
     while (this.points.length && this.points[0][0] < oldest) this.points.shift();
-    this.series.forEach((s, i) => {
-      const label = this.legend.querySelector(`[data-series="${s.name}"]`);
+    if (!this.panelVisible || !this.onScreen) return;
+    this.values.forEach((label, i) => {
       label.textContent = Number.isFinite(values[i]) ? `${values[i].toFixed(2)}${this.unit}` : '–';
     });
+    this.schedule();
   }
 
   clear() {
     this.points = [];
+    this.schedule();
   }
 
-  frame() {
-    if (this.visible && this.canvas.isConnected) this.draw();
-    requestAnimationFrame(this.frame);
+  schedule() {
+    if (this.pending || !this.panelVisible || !this.onScreen) return;
+    this.pending = true;
+    requestAnimationFrame(() => {
+      this.pending = false;
+      if (this.canvas.isConnected) this.draw();
+    });
   }
 
   draw() {

@@ -120,6 +120,18 @@ layout, and everything real-robot below.
 Note: `python3 -m http.server` sends no `Cache-Control`, so after editing `web/` the browser may keep
 old modules; reload with Ctrl+Shift+R (or `fetch(url, {cache: 'reload'})` from the console).
 
+## Processing speed (the user's main concern)
+
+Browser side measured on the Mac (AGENTS.md 2026-11-25 performance entry): the page uses about 10 % of
+one core, its JavaScript about 3 %. The ROS machine is where it matters. Measure there, with a sim
+session started from the page, before and after `scripts/cablebot.sh web rviz_view:=true`:
+```bash
+top -b -d 5 -n 3 | grep -E 'rosbridge|web_video|rviz2|Xvfb|x11vnc|websockify|python3|move_group|sim_d435|cable_pose'
+```
+Expected: no `rviz2`, `Xvfb`, `x11vnc`, `websockify` with the default. Then check the map still shows the
+table, walls, box, ports, cables and the gripper (`ros2 topic hz /dashboard/tcp_pose` about 5 Hz).
+If `rosbridge_websocket` is high, see the throttle idea in that AGENTS.md entry; ask the user first.
+
 ## Remaining test: the real robot (only with the user present)
 
 Hand on the e-stop, pendant speed slider low; real mode defaults to velocity scale 0.1. Keep
