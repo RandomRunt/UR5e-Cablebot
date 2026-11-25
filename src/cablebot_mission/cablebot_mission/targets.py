@@ -3,8 +3,12 @@
 Selection: the operator picks a cable and a port on the dashboard map (base_link x-y and
 the types shown there). It lasts one cycle. Closed ports: a port the mission released a
 plug into, or one the camera sees a same-type cable head on top of (within `on_top`).
-Both are cleared by a mission reset. Ports are told apart by position (`match`), since
-detection ids are not stable between frames.
+Closed ports are kept across stage retries, the next cable and Continue after a failure; only
+the manual full reset clears them (the workspace is then assumed reset by hand). A port within
+`clearance` of a closed one is blocked: the gripper body hangs over its neighbours while
+inserting, and would hit the plug already in. Without a choice, the leftmost open port (as drawn
+on the dashboard map: largest base_link y) is taken. Ports are told apart by position
+(`match`), since detection ids are not stable between frames.
 """
 import math
 
@@ -23,15 +27,36 @@ class ChoiceConflict(Exception):
         self.need = need
 
 
+class NothingLeft(Exception):
+    """No cable left to pick, or no free port for the cable: the run of cables ends cleanly.
+
+    Not a RuntimeError, so scan fallbacks and stage retries never swallow it.
+    """
+
+
+def leftmost_key(xy):
+    """Sort key: the leftmost port on the dashboard map (x up, y left) first."""
+    return -xy[1]
+
+
 class Targets:
-    def __init__(self, on_top=0.01, match=0.02):
+    def __init__(self, on_top=0.01, match=0.02, clearance=0.0):
         self.on_top = on_top
         self.match = match
+        self.clearance = clearance
         self.selection = None   # {'cable': {x, y, type}, 'port': {x, y, type}}
         self.closed = []        # [{x, y, type, source}]
 
     def is_closed(self, xy):
         return any(math.dist(xy, (c['x'], c['y'])) <= self.match for c in self.closed)
+
+    def too_close(self, xy):
+        """Within `clearance` of a closed port (but not that port itself)."""
+        return not self.is_closed(xy) and any(
+            math.dist(xy, (c['x'], c['y'])) <= self.clearance for c in self.closed)
+
+    def available(self, xy):
+        return not self.is_closed(xy) and not self.too_close(xy)
 
     def cable_blocked(self, xy):
         """A cable head on a closed port is plugged in: never pick it."""
@@ -44,6 +69,9 @@ class Targets:
             raise ValueError(f'A {cable_type} cable does not fit a {port_type} port')
         if self.is_closed(port_xy):
             raise ValueError('That port is already closed')
+        if self.too_close(port_xy):
+            raise ValueError('That port is within %.0f mm of a filled port: the gripper would hit '
+                             'the plug in it' % (1000 * self.clearance))
         if self.cable_blocked(cable_xy):
             raise ValueError('That cable is already plugged into a port')
         self.selection = dict(cable=dict(x=cable_xy[0], y=cable_xy[1], type=cable_type),
@@ -73,8 +101,9 @@ class Targets:
         return closed
 
     def reset(self):
+        """Manual full reset: the workspace was reset by hand, so every port is open again."""
         self.selection = None
         self.closed = []
 
     def as_dict(self):
-        return dict(selection=self.selection, closed=list(self.closed))
+        return dict(selection=self.selection, closed=list(self.closed), clearance=self.clearance)

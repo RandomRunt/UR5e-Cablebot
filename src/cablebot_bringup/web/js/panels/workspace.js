@@ -384,20 +384,31 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
     ctx.lineWidth = 2;
     ctx.stroke();
     const [sx, sy] = toScreen(msg.pose.position);
-    const blocked = isClosed(msg.pose.position) || (pick.cable && pick.cable.type !== msg.connector_type);
-    if (blocked) {   // cannot take the picked cable (wrong type) or already closed
+    const crowded = tooClose(msg.pose.position);
+    const blocked = crowded || isClosed(msg.pose.position) || (pick.cable && pick.cable.type !== msg.connector_type);
+    if (blocked) {   // cannot take the picked cable (wrong type), closed, or next to a filled port
+      const r = Math.max(8, 0.012 * view.s);
       ctx.fillStyle = '#d9c4a3b0';
-      ctx.beginPath(); ctx.arc(sx, sy, Math.max(8, 0.012 * view.s), 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI * 2); ctx.fill();
+      if (crowded) {
+        ctx.strokeStyle = '#d62828'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.arc(sx, sy, r + 3, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
     }
     clickables.push({ sx, sy, kind: 'port', item: msg });
     const p = msg.pose.position;
     hits.push({ sx, sy, lines: [`port ${msg.port_id} (${msg.connector_type})`, `confidence ${Math.round(100 * msg.confidence)}%`,
-      `x ${fmt(p.x)}  y ${fmt(p.y)}  z ${fmt(p.z)} m`] });
+      `x ${fmt(p.x)}  y ${fmt(p.y)}  z ${fmt(p.z)} m`,
+      ...(crowded ? [`too close to a filled port (< ${Math.round(1000 * targets.clearance)} mm)`] : [])] });
   }
 
   const MATCH_M = 0.02;  // same port (mission port_match_distance)
   const near = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) <= MATCH_M;
   const isClosed = (p) => (targets.closed || []).some((c) => near(c, p));
+  // Within the mission's closed_port_clearance of a filled port: the gripper would hit its plug.
+  const tooClose = (p) => !isClosed(p) && (targets.closed || []).some(
+    (c) => Math.hypot(c.x - p.x, c.y - p.y) <= (targets.clearance || 0));
 
   // Closed ports (red cross), and the cable -> port choice: the mission's confirmed one
   // (solid) or this page's pick (dashed).
@@ -471,6 +482,7 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
       const p = m.pose.position;
       if (!pick.cable) notice = 'click a cable first';
       else if (isClosed(p)) notice = 'that port is closed';
+      else if (tooClose(p)) notice = 'that port is too close to a filled port';
       else if (m.connector_type !== pick.cable.type) notice = `a ${pick.cable.type} cable does not fit a ${m.connector_type} port`;
       else pick = { ...pick, port: { x: p.x, y: p.y, type: m.connector_type, id: m.port_id } };
     }

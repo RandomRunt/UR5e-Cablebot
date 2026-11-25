@@ -92,6 +92,7 @@ mission_controller:
     box_rescans: 2                # port blocked at planning (collision/out of reach): no retries; go home and rescan the box this many times
     closed_port_distance: 0.01    # m; a fresh same-type cable head this close to a port closes it (dashboard red cross)
     port_match_distance: 0.02     # m; detections this close are the same port (closed list, dashboard choice)
+    closed_port_clearance: 0.075  # m; ports this close to a closed one are skipped (gripper body +/-60.5 mm along the row + plug + margin; estimate)
     scan_fallback_offsets: [0.0, 0.0, -0.10, -0.15, 0.0, -0.10]  # nothing seen from home: look again 10 cm lower, then also 15 cm toward the robot (dx, dy, dz per pose)
     retry_delay: 1.0              # s between attempts
     port_frame_usb_a: port_usb_a

@@ -79,7 +79,7 @@ staging's 8413f7a (YOLO model `cablebot_perception/models/cablebot_yolo.pt`, `yo
   Start/Stop, STOP ALL; one screen below (must fit 1080x720) = workspace map background, cameras stacked on the
   left, Mission control top right; everything else (Detections, Wrist force, Gripper commands, FSR,
   Session details, ROS log) under Debugging below the fold. The user removed the UR robot panel (the
-  pendant handles power/brakes/protective stops) and the Arm motion panel (Mission Reset rearms motion).
+  pendant handles power/brakes/protective stops) and the Arm motion panel (Reset all / Continue rearm motion).
 - Workspace map (`js/panels/workspace.js`, user's request 2026-11-25, replaces RViz to save CPU): top-down
   canvas of the planning scene (`/get_planning_scene` every 2 s), `/cablebot/markers` and
   `/representative_path/targets` drawn like RViz (confidence labels, arrows, outlines, lifetimes),
@@ -94,6 +94,13 @@ staging's 8413f7a (YOLO model `cablebot_perception/models/cablebot_yolo.pt`, `yo
 - Camera panels: topic picked per panel (remembered per browser). `/yolo/debug_image` (Camera A
   default) needs the real YOLO node, so it is blank in the default sim; `/depth/debug_image` (Camera B
   default) is the `cable_pose_estimator` overlay; `/camera/camera/color/image_raw` is the plain D435.
+
+- Mission control (2026-11-26): Next stage, Insert one cable, Insert all cables, Continue (after a
+  failure or Stop), Reset all, Stop. Automatic resets (`/mission/next_cable` between cables, stage
+  retries, box rescans) and Continue keep the closed ports; Reset all is the manual full reset
+  (workspace reset by hand). Ports within `closed_port_clearance` (0.075 m) of a closed port are
+  skipped and drawn with a dashed red ring; without a map choice the leftmost free port (map) is
+  taken. Checked against the mock mission in a browser; not yet with the simulation or robot.
 
 ## Status (2026-11-25, simulation only)
 
@@ -118,7 +125,7 @@ Open, waiting on the user's decision:
 - (Resolved by the map: the background now always shows the grid, base and reach circle.)
 
 Not tested: stages after `scan_workspace` (the default sim layout fails the scan, the known
-2026-11-18 issue, not a dashboard fault), the "Run to end" button (`confirm()` dialog), the 1080x720
+2026-11-18 issue, not a dashboard fault), the 1080x720
 layout, and everything real-robot below.
 
 Note: `python3 -m http.server` sends no `Cache-Control`, so after editing `web/` the browser may keep
@@ -143,7 +150,7 @@ Hand on the e-stop, pendant speed slider low; real mode defaults to velocity sca
 
 1. Debugging → Session details → Run real-robot checks; every check must pass (fix the config or
    devices, never the checks).
-2. Header → Real → Start, then Next stage / Run to end (no typed confirmations); the page refuses if
+2. Header → Real → Start, then Next stage / Insert one cable (no typed confirmations); the page refuses if
    the robot program is not running.
 3. Watch Camera A (`/yolo/debug_image`) and B (`/depth/debug_image`) against the real scene, the
    wrist force panel (real values at rest about -1 N), and STOP ALL / Stop behaviour.

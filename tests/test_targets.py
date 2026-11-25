@@ -5,7 +5,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src/cablebot_mission'))
-from cablebot_mission.targets import ChoiceConflict, Targets  # noqa: E402
+from cablebot_mission.sequence import STEPS, Sequence  # noqa: E402
+from cablebot_mission.targets import ChoiceConflict, NothingLeft, Targets, leftmost_key  # noqa: E402
 
 
 class TargetsTest(unittest.TestCase):
@@ -43,13 +44,59 @@ class TargetsTest(unittest.TestCase):
         t.mark_closed((0.501, 0.4), 'rj45', 'inserted')
         self.assertIsNone(t.selection)
         t.reset()
-        self.assertEqual(t.as_dict(), dict(selection=None, closed=[]))
+        self.assertEqual(t.as_dict(), dict(selection=None, closed=[], clearance=0.0))
 
     def test_conflict_is_not_a_runtime_error(self):
         # So scan fallbacks (which catch RuntimeError) and stage retries never swallow it.
         conflict = ChoiceConflict('usb_a now looks like rj45', 'cable')
         self.assertNotIsInstance(conflict, RuntimeError)
         self.assertEqual(conflict.need, 'cable')
+
+    def test_clearance_blocks_neighbours_of_a_filled_port(self):
+        # Seven RJ45 ports in a row, 24 mm apart, along base y (new port box).
+        row = [(0.55, 0.20 - 0.024 * i) for i in range(7)]
+        t = Targets(clearance=0.075)
+        t.mark_closed(row[0], 'rj45', 'inserted')
+        self.assertTrue(t.is_closed(row[0]))
+        self.assertFalse(t.too_close(row[0]))   # closed, not merely blocked
+        self.assertEqual([t.available(p) for p in row], [False, False, False, False, True, True, True])
+        with self.assertRaises(ValueError):
+            t.select((0.3, 0.2), 'rj45', row[2], 'rj45')
+        t.select((0.3, 0.2), 'rj45', row[4], 'rj45')
+
+    def test_leftmost_free_port_first(self):
+        # Dashboard map: x up, y left, so the leftmost port has the largest base y.
+        row = [(0.55, 0.20 - 0.024 * i) for i in range(7)]
+        t = Targets(clearance=0.075)
+        order = lambda: [p for p in sorted(row, key=leftmost_key) if t.available(p)]
+        self.assertEqual(order()[0], row[0])
+        t.mark_closed(row[0], 'rj45', 'inserted')
+        self.assertEqual(order()[0], row[4])
+        t.mark_closed(row[4], 'rj45', 'inserted')
+        self.assertEqual(order(), [])
+
+    def test_nothing_left_is_not_a_runtime_error(self):
+        self.assertNotIsInstance(NothingLeft('no cable left'), RuntimeError)
+
+
+class SequenceResets(unittest.TestCase):
+    def test_next_cable_continue_and_finish(self):
+        s = Sequence()
+        for _ in STEPS:
+            s.advance()
+        self.assertEqual(s.next_step, 'complete')
+        s.restart()   # automatic reset: next cable, from the scan
+        self.assertEqual((s.next_step, s.cycle), ('scan_workspace', 1))
+        s.advance()
+        s.fail()
+        with self.assertRaises(RuntimeError):
+            s.restart()
+        s.resume()    # continue after a failure: next cable, from home
+        self.assertEqual((s.next_step, s.cycle, s.failed), ('home', 2, False))
+        s.finish()
+        self.assertEqual((s.next_step, s.all_done), ('complete', True))
+        s.restart()
+        self.assertFalse(s.all_done)
 
 
 if __name__ == '__main__':
