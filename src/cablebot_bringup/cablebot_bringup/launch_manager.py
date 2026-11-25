@@ -94,6 +94,10 @@ class LaunchManager(Node):
             # RViz goes to the dashboard's virtual display when it is running.
             if os.path.exists('/tmp/.X11-unix/X' + display.lstrip(':').split('.')[0]):
                 env['DISPLAY'] = display
+                # Software-rendered there: the lighter RViz config (no image panels, 10 fps).
+                light = os.path.join(self.root, 'src', 'cablebot_bringup', 'config', 'cablebot_dashboard.rviz')
+                if os.path.isfile(light):
+                    env['CABLEBOT_RVIZ_CONFIG'] = light
             os.makedirs(os.path.join(self.root, 'log'), exist_ok=True)
             log = os.path.join(self.root, 'log', time.strftime(f'{mode}_session_%Y%m%d_%H%M%S.log'))
             with open(log, 'w') as stream:

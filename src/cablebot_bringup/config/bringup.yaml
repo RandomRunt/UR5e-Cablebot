@@ -77,7 +77,8 @@ mission_controller:
     grasp_tip_shift: 0.005         # m, grip point moved toward the plug tip (real USB-A gripped 5 mm behind)
     grasp_min_tcp_height: 0.014   # m; finger tips are 0.010 below the TCP: keep them 4 mm off the table
     operation_timeout: 180.0      # s; the pendant speed slider stretches real moves
-    observation_timeout: 8.0
+    observation_timeout: 12.0     # s to collect agreeing detections (YOLO results arrive 1-4 s after the image on a loaded PC)
+    max_observation_age: 5.0      # s; older detections are ignored. The image must still be taken after the arm arrived
     observation_samples: 3        # detections that must agree before they are used
     waypoint_height: 0.18         # m, TCP above the cable for the close-up; higher makes the upper arm reach the side wall
     waypoint_min_height: 0.12     # m; lower waypoints tried (0.03 steps) when the full height needs a wrist flip
@@ -88,6 +89,7 @@ mission_controller:
     home_wait: 10.0               # s: wait at home after the home move, then scan the workspace
     repeat: false                 # true: next cable after return_home until none seen
     stage_retries: 3              # a failed stage is tried again this many times, then the mission fails
+    box_rescans: 2                # port blocked at planning (collision/out of reach): no retries; go home and rescan the box this many times
     scan_fallback_offsets: [0.0, 0.0, -0.10, -0.15, 0.0, -0.10]  # nothing seen from home: look again 10 cm lower, then also 15 cm toward the robot (dx, dy, dz per pose)
     retry_delay: 1.0              # s between attempts
     port_frame_usb_a: port_usb_a

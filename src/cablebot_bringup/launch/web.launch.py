@@ -54,10 +54,13 @@ def start(context):
     return actions + [
         ExecuteProcess(name='rviz_display', output='screen',
                        cmd=['Xvfb', display, '-screen', '0', value('screen'), '-nolisten', 'tcp']),
-        # x11vnc needs the display to exist: wait for Xvfb's socket (up to 10 s).
+        # x11vnc needs the display to exist: wait for Xvfb's socket (up to 10 s). On a Wayland
+        # desktop x11vnc exits ("Wayland display server detected") although it only shares the
+        # Xvfb display, so it runs without the Wayland session variables.
         ExecuteProcess(name='rviz_vnc', output='screen', cmd=['bash', '-c',
             'for i in $(seq 100); do [ -e %s ] && break; sleep 0.1; done; '
-            'exec x11vnc -display %s -localhost -rfbport %s -forever -shared -nopw -quiet -noxdamage'
+            'exec env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 '
+            'x11vnc -display %s -localhost -rfbport %s -forever -shared -nopw -quiet -noxdamage'
             % (socket, display, value('vnc_port'))]),
         ExecuteProcess(name='rviz_novnc', output='screen',
                        cmd=['websockify', '--web', novnc, '%s:%s' % (HOST, value('novnc_port')),
@@ -74,8 +77,10 @@ def generate_launch_description():
         DeclareLaunchArgument('rviz_view', default_value='true', choices=['true', 'false'],
                               description='Virtual display + noVNC so RViz shows in the dashboard'),
         DeclareLaunchArgument('display', default_value=':99', description='Virtual X display for RViz'),
-        # Matches the RViz window in config/cablebot_sim.rviz (2560 x 1381 at y 30).
-        DeclareLaunchArgument('screen', default_value='2560x1440x24'),
+        # Matches the RViz window in config/cablebot_dashboard.rviz (1280 x 690 at y 30). RViz is
+        # software-rendered here, so a small screen keeps it, x11vnc and the browser light;
+        # screen:=2560x1440x24 gives the old large view.
+        DeclareLaunchArgument('screen', default_value='1280x720x24'),
         DeclareLaunchArgument('vnc_port', default_value='5900'),
         DeclareLaunchArgument('novnc_port', default_value='6080'),
         OpaqueFunction(function=start),

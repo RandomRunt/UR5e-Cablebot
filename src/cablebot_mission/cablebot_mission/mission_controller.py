@@ -76,6 +76,10 @@ class MissionController(Node):
                         start_home=True, repeat=False,
                         # A failed stage is tried again this many times before the mission fails.
                         stage_retries=3, retry_delay=1.0,
+                        # After the pick: when no collision-free way to the port can be planned
+                        # (the box is in the way or out of reach), do not retry the same plan:
+                        # go home, rescan the box and approach again, at most this many times.
+                        box_rescans=2,
                         # Scan fallback: if the box or cable is not seen from home, move the TCP by
                         # these offsets from home (m, base_link, flattened [dx, dy, dz, ...]; straight
                         # moves, gripper orientation kept) and look again. Empty = home only.
@@ -275,7 +279,7 @@ class MissionController(Node):
             msg.grasp_pose.position.x, msg.grasp_pose.position.y = x, y
         return msg
 
-    def scan_with_fallback(self):
+    def scan_with_fallback(self, need_cable=True):
         """Box and cable from home; if either is missing, look again from the fallback poses.
 
         Keeps what was already found. The poses are offsets from the home TCP (or from where
@@ -310,7 +314,7 @@ class MissionController(Node):
                     box = self.observe_box(after)
                     self.update_scene(box)
                     self.box = box
-                if cable is None:
+                if cable is None and need_cable:
                     cable = self.observe_cable(after)
                 return cable
             except RuntimeError as ex:
@@ -934,6 +938,7 @@ class MissionController(Node):
                 self.scan_reference = None
         elif stage == 'scan_workspace':
             msg = self.scan_with_fallback()
+            self.rescans_done = 0   # new cable: box rescans count from zero
             self.cable_scan = msg
             self.grasp = self.grasp_in_base(msg)
             self.connector_type = msg.connector_type
@@ -1084,6 +1089,9 @@ class MissionController(Node):
                 if (self.cancel.is_set() or self.sequence.failed or isinstance(ex, InsertionCheckFailed)
                         or (give_up and give_up(ex))):
                     raise
+                if stage in self.RESCAN_STAGES and self.blocked_by_planning(reason):
+                    # The same plan would fail the same way: no retries. Home, rescan, again.
+                    return self.rescan_box(stage, reason, report)
                 if attempt == retries:
                     raise RuntimeError(f'{stage} failed after {retries + 1} attempts: {reason}') from ex
                 self.get_logger().warn(f'{stage} failed (attempt {attempt + 1} of {retries + 1}): {reason}; retrying')
@@ -1100,6 +1108,48 @@ class MissionController(Node):
                     time.sleep(0.05)
                 if self.cancel.is_set():
                     raise RuntimeError(f'{stage} stopped during retry; last error: {reason}') from ex
+
+    RESCAN_STAGES = ('move_fixture', 'move_insert', 'pre_insert')
+    PLANNING_FAILURES = ('cannot be reached', 'Cartesian path incomplete', 'leaves the straight line',
+                         'No arm configuration', 'collision', 'collide', 'Planning failed', 'IK')
+
+    def blocked_by_planning(self, reason):
+        """True when the move was refused at planning (collision / no reachable pose), not
+        while executing: repeating it without new information cannot succeed."""
+        return 'execution failed' not in reason and any(text in reason for text in self.PLANNING_FAILURES)
+
+    def rescan_box(self, stage, reason, report=None):
+        """Plug in hand, the way to the port is blocked: go home, look at the box again (it may
+        have been moved to give clearance), update the scene and restart at move_fixture."""
+        done = getattr(self, 'rescans_done', 0)
+        limit = max(0, int(self.param('box_rescans')))
+        if done >= limit:
+            raise RuntimeError(f'{stage} blocked after {done} rescans of the box from home (no retries: the '
+                               f'same plan fails the same way): {reason}')
+        self.rescans_done = done + 1
+        text = f'{stage} blocked ({reason}); home and box rescan {done + 1}/{limit}'
+        self.get_logger().warn(text)
+        if report:
+            report(text)
+        self.recover_robot(stage, reason)
+        if self.rearm.service_is_ready():
+            self.call(self.rearm, Trigger.Request())
+        old = self.box.pose.position if self.box is not None else None
+        self.call(self.named, MoveToNamed.Request(name='home', execute=True))
+        end = time.monotonic() + float(self.param('home_wait'))
+        while time.monotonic() < end:
+            if self.cancel.is_set():
+                raise RuntimeError('Stopped while waiting at home for the box rescan')
+            time.sleep(0.1)
+        self.scan_with_fallback(need_cable=False)
+        new = self.box.pose.position
+        moved = math.hypot(new.x - old.x, new.y - old.y) if old is not None else float('nan')
+        self.get_logger().info('Rescan: port box at (%.3f, %.3f), %.0f mm from where it was; approaching again'
+                               % (new.x, new.y, 1000*moved))
+        self.port = None
+        self.sequence.index = STEPS.index('move_fixture')
+        self.publish_status()
+        return f'{stage} blocked; box rescanned from home; next={self.sequence.next_step}'
 
     def recover_robot(self, stage, reason):
         """Real UR5e between retries: if the robot program stopped, resend it, unless the robot
@@ -1172,6 +1222,7 @@ class MissionController(Node):
                 self.call(self.table_contact, SetBool.Request(data=False))
             self.sequence = Sequence()
             self.cable_scan = self.box = self.port = self.grasp = self.seated = self.connector_type = None
+            self.rescans_done = 0
             response.success = True
             response.message = 'Sequence reset; motion latch rearmed; robot/grip/payload state unchanged'
         except Exception as ex:

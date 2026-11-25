@@ -251,7 +251,11 @@ def start(context):
              }]),
         Node(package='rviz2', executable='rviz2', name='rviz2_moveit', output='screen',
              condition=IfCondition(LaunchConfiguration('launch_rviz')),
-             arguments=['-d', os.path.join(share('cablebot_bringup'), 'config', 'cablebot_sim.rviz')],
+             # CABLEBOT_RVIZ_CONFIG: another config file, e.g. the dashboard's lighter one
+             # (set by launch_manager for sessions shown in the browser). Unset = the default.
+             arguments=['-d', os.environ.get('CABLEBOT_RVIZ_CONFIG') if os.path.isfile(
+                 os.environ.get('CABLEBOT_RVIZ_CONFIG', '')) else os.path.join(
+                     share('cablebot_bringup'), 'config', 'cablebot_sim.rviz')],
              parameters=models + [planning]),
         # Perception topics -> RViz markers (cable/port/grasp/waypoints).
         Node(package='cablebot_bringup', executable='pose_markers', output='screen'),

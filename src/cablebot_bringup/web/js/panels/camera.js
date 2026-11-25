@@ -15,7 +15,8 @@ export function cameraPanel({ id, title, topic }) {
   const message = el('p', { class: 'hint camera-msg' });
   // web_video_server does not URL-decode the topic (%2F would name another topic). sensor_data
   // QoS also receives best-effort camera topics (the D435), and reliable ones as well.
-  const source = () => `${config.videoUrl}/stream?topic=${current}&type=mjpeg&quality=70&qos_profile=sensor_data`;
+  // 480x360 at quality 50: the panels are small, and full-size streams cost encode and decode CPU.
+  const source = () => `${config.videoUrl}/stream?topic=${current}&type=mjpeg&width=480&height=360&quality=50&qos_profile=sensor_data`;
   let visible = false;
   const refresh = () => {
     // Removing src closes the MJPEG connection, so hidden panels use no bandwidth.

@@ -179,6 +179,13 @@ no retry after `/mission/stop`, a cancel or Ctrl-C. A retry repeats the stage fr
 is: for example a failed `insert` descends again from where it stopped. Set `stage_retries: 0` to
 fail on the first error.
 
+Exception, after the pick (`move_fixture`, `move_insert`, `pre_insert`): when the move is refused at
+planning (collision with the box, no reachable pose, blocked straight line) the same plan would
+fail the same way, so it is not retried. The robot goes home with the plug, waits `home_wait`,
+rescans the box (`scan_fallback_offsets` apply), updates the scene and starts again at
+`move_fixture`, at most `box_rescans` (2) times; the log shows how far the box moved. After that the
+mission fails with `<stage> blocked after 2 rescans ...`. Execution failures still use the retries.
+
 ### Insertion offset and plug orientation
 
 The mission logs `<type> port at (...), insertion target (...)` and `Inserting <type> from the far|robot side`.
@@ -196,6 +203,15 @@ The mission logs `<type> port at (...), insertion target (...)` and `Inserting <
   check lifts them out. Place the box centre at about x 0.50-0.60 m to insert from the far side.
 
 ### Browser dashboard (instead of terminals)
+
+One command for the real robot: `scripts/cablebot.sh web-real [bringup_config:=PATH] [velocity_scale:=0.1]`
+(`scripts/web_real.sh`). It checks the dashboard's apt packages, starts the web stack (output in
+`log/web_*.log`), points the dashboard at the real config (default
+`config/local/bringup_motion_test.yaml`, else `config/local/bringup.yaml`), runs the real-robot
+checks, starts the real session, powers on the UR5e and sends the robot program (pendant in Remote
+Control), then opens http://localhost:8000. The arm moves only from the page's Mission control,
+which asks for a typed RUN before HOME and after the scan. Ctrl-C stops the session and the web
+stack. Never run on the robot or with the dashboard packages installed (2026-11-25).
 
 ```bash
 sudo apt install ros-humble-rosbridge-suite ros-humble-web-video-server   # once
