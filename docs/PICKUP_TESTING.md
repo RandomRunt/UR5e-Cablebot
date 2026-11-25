@@ -195,6 +195,43 @@ The mission logs `<type> port at (...), insertion target (...)` and `Inserting <
   and the log says `PLUG TURNED 180 DEG`. Keyed plugs then usually arrive upside down; the force
   check lifts them out. Place the box centre at about x 0.50-0.60 m to insert from the far side.
 
+### Browser dashboard (instead of terminals)
+
+```bash
+sudo apt install ros-humble-rosbridge-suite ros-humble-web-video-server   # once
+sudo apt install xvfb x11vnc novnc websockify                             # once, for RViz in the page
+scripts/cablebot.sh web                        # then open http://localhost:8000
+```
+
+Layout: the header holds Sim | Real, the real-robot velocity scale, Start / Stop for the session
+and STOP ALL (`/motion/stop`, `/mission/stop`, `/gripper/stop`). Below it, one screen (fits
+1080x720) shows RViz as the background, the two camera streams stacked on the left (topic chosen
+in each header) and Mission control top right (stages, Next stage / Run to end / Reset / Stop).
+Everything else is under Debugging further down: Detections, Wrist force, Gripper commands, FSR
+telemetry, Session details (real-robot checks, log tail) and the ROS log. Panels collapse or
+maximise (Esc restores); collapsed cameras stop streaming. UR power/brakes/protective stops are
+handled on the pendant.
+
+Start launches the session through `launch_manager`: `cablebot.sh sim-mission`, or the same
+`pickup` launch as `real-run` with `config/local/bringup.yaml`, execution enabled, velocity scale
+0.1 by default, and RViz on the page's virtual display. Real starts only when every `real-run`
+check passes (Session details shows them). Starting never moves the arm; unless a page-started
+simulation is running, Next stage / Run to end ask for a typed `RUN` before `home` and again
+after the scan (showing the detected cable and box), as `real-run` does. Stop calls
+`/motion/stop` and `/mission/stop`, then Ctrl-C to the session; stopping `web` also stops it. A
+launch started from a terminal still works (`DISPLAY=:99 ...` for RViz in the page); the page
+then treats it as real for the RUN confirmations and refuses Start while it runs. Run to end
+steps `/mission/next` (with its retries); Mission Reset also rearms motion after a stop. The
+motion execution gates are unchanged. Everything listens on 127.0.0.1 only.
+
+- RViz runs on the virtual display `:99` (Xvfb) shown through noVNC; without `DISPLAY=:99` it
+  opens on the desktop as before. `rviz_view:=false` skips the virtual display.
+- Ports: page 8000, rosbridge 9090, camera streams 8080, noVNC 6080 (launch arguments `port`,
+  `rosbridge_port`, `video_port`, `novnc_port`; the page takes the same names as URL query
+  parameters).
+- Add a panel: write a module in `src/cablebot_bringup/web/js/panels/` returning a `Panel`, and
+  place it in `web/js/main.js` (vital overlays or a Debugging group).
+
 ### Full mission on the real UR5e
 
 Nothing here has been run on the robot yet. In `config/local/bringup.yaml`, after measuring the plug and

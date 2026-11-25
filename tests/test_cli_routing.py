@@ -96,7 +96,7 @@ class CliRouting(unittest.TestCase):
     def test_launch_shortcuts(self):
         for command, filename in [('pickup', 'pickup'), ('capture', 'capture'),
                                   ('mock', 'mock_mission'), ('motion', 'motion'),
-                                  ('mission', 'mission')]:
+                                  ('mission', 'mission'), ('web', 'web')]:
             with self.subTest(command=command):
                 args = self.route(command, 'launch_rviz:=false')
                 self.assertEqual(args[:3], ['launch', 'cablebot_bringup', filename + '.launch.py'])

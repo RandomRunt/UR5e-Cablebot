@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cablebot dashboard</title>
+  <link rel="stylesheet" href="css/dashboard.css">
+  <!-- roslib 1.4.1 (BSD, see vendor/ROSLIB_LICENSE), vendored so the dashboard works offline. -->
+  <script src="vendor/roslib.min.js"></script>
+  <script type="module" src="js/main.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <h1>Cablebot</h1>
+    <span id="connection" class="badge" data-tone="bad">connecting…</span>
+    <div id="session" class="session-controls"></div>
+    <span class="spacer"></span>
+    <span id="stop-result" class="stop-result" aria-live="polite"></span>
+    <button id="stop-all" class="btn stop" type="button" title="Calls /motion/stop, /mission/stop and /gripper/stop">STOP ALL</button>
+  </header>
+  <section class="vital">
+    <div id="rviz-layer" class="rviz-layer"></div>
+    <div id="cameras" class="overlay overlay-left"></div>
+    <div id="mission" class="overlay overlay-right"></div>
+  </section>
+  <main id="debug" class="debug">
+    <header class="debug-header">
+      <h2>Debugging</h2>
+      <button id="expand-all" class="btn small" type="button">Expand all</button>
+      <button id="collapse-all" class="btn small" type="button">Collapse all</button>
+    </header>
+    <div id="debug-groups" class="debug-groups"></div>
+  </main>
+</body>
+</html>
