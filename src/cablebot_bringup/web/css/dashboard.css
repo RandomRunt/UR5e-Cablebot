@@ -51,7 +51,7 @@ code { font: 12px ui-monospace, Menlo, monospace; background: var(--bg); padding
 .collapsed > header .toggle::before { content: "\25B8"; }
 
 /* Vital area: exactly the window below the header. The workspace map fills it; overlays sit on top. */
-.vital { position: relative; height: calc(100vh - var(--header-h)); min-height: 440px; overflow: hidden; background: #1b1e23; }
+.vital { position: relative; height: calc(100vh - var(--header-h)); min-height: 440px; overflow: hidden; background: #d9c4a3; }
 .workspace-layer { position: absolute; inset: 0; }
 .workspace { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
 .workspace:active { cursor: grabbing; }

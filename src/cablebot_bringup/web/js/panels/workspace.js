@@ -10,8 +10,17 @@ const MARKER_TOPICS = ['/cablebot/markers', '/representative_path/targets'];
 const MAP_FRAMES = new Set(['', 'base_link', 'world']);  // world = base_link origin (workcell.yaml)
 const SCENE_POLL_MS = 2000;
 const TCP_STALE_S = 1.5;
-const DEFAULT_BOUNDS = { xmin: -0.35, xmax: 1.05, ymin: -0.30, ymax: 0.75 };  // walls + reach
+const DEFAULT_BOUNDS = { xmin: -0.12, xmax: 0.85, ymin: -0.25, ymax: 0.65 };  // table area around the robot
 const REACH_M = 0.85;  // UR5e
+// Everything is drawn in metres (true relative size); only labels and the gripper symbol are in pixels.
+const COLOURS = { background: '#d9c4a3', grid: '#5a3d1a14', gridMajor: '#5a3d1a2b', ink: '#2b2118',
+  muted: '#6b5a45', gripper: '#3a3a3a', gripperStale: '#9a9a9a' };
+// Port openings (metres, narrow x wide, from cablebot_description/config/workcell.yaml); the wide
+// side runs along the port frame's +y (PortDetection).
+const PORT_OPENINGS = { usb_a: [0.0045, 0.0125], rj45: [0.0115, 0.0145] };
+const PORT_COLOURS = { usb_a: '#1a66ff', rj45: '#e0a800' };
+const PORT_LIFETIME_S = 1.0;  // like the RViz port markers
+const HIDDEN_SCENE = /wall|ceiling/i;  // safety planes stay in MoveIt but are not drawn
 // visualization_msgs/Marker types.
 const T = { ARROW: 0, CUBE: 1, SPHERE: 2, CYLINDER: 3, LINE_STRIP: 4, LINE_LIST: 5, CUBE_LIST: 6,
   SPHERE_LIST: 7, POINTS: 8, TEXT: 9 };
@@ -68,6 +77,7 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
   container.append(canvas, tip, legend);
 
   const markers = new Map();  // "topic|ns|id" -> { m, expires }
+  const ports = new Map();    // port_id -> { msg, expires }
   let scene = [];             // [{ id, polygon, colour, area }]
   let tcp = null;             // { pose, received }
   let target = null;          // pose
@@ -129,6 +139,13 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
   ros.subscribe('/motion/target_pose', 'geometry_msgs/msg/PoseStamped', (msg) => {
     if (MAP_FRAMES.has(msg.header.frame_id)) { target = msg.pose; redraw(); }
   });
+  // Ports at their true opening size (the RViz port arrows point straight down, so from above
+  // they would only be a dot). Labels with the confidence still come from /cablebot/markers.
+  ros.subscribe('/port_pose', 'cablebot_interfaces/msg/PortDetection', (msg) => {
+    if (!MAP_FRAMES.has(msg.header.frame_id) || !PORT_OPENINGS[msg.connector_type]) return;
+    ports.set(msg.port_id || msg.connector_type, { msg, expires: performance.now() / 1000 + PORT_LIFETIME_S });
+    redraw();
+  }, { queueLength: 10 });
 
   const pollScene = async () => {
     if (!ros.connected || document.hidden) return;
@@ -168,7 +185,9 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
   setInterval(() => {
     const now = performance.now() / 1000;
     let changed = false;
-    for (const [key, entry] of markers) if (entry.expires < now) { markers.delete(key); changed = true; }
+    for (const map of [markers, ports]) {
+      for (const [key, entry] of map) if (entry.expires < now) { map.delete(key); changed = true; }
+    }
     if (changed || (tcp && now - tcp.received > TCP_STALE_S)) redraw();
   }, 250);
 
@@ -183,7 +202,7 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
     if (!view) fitView();
     const ctx = canvas.getContext('2d');
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-    ctx.fillStyle = '#1b1e23';
+    ctx.fillStyle = COLOURS.background;
     ctx.fillRect(0, 0, w, h);
     hits = [];
     placed = [];
@@ -191,6 +210,7 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
     drawScene(ctx);
     drawRobotBase(ctx);
     for (const { m } of markers.values()) drawMarker(ctx, m);
+    for (const { msg } of ports.values()) drawPort(ctx, msg);
     if (target) drawTarget(ctx, target);
     if (tcp) drawGripper(ctx, tcp);
     const live = [...markers.values()].filter((e) => e.m.type === T.TEXT).length;
@@ -203,19 +223,19 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
     ctx.lineWidth = 1;
     for (let x = Math.floor(br.x / step) * step; x <= tl.x; x += step) {
       const major = Math.abs(x / 0.5 - Math.round(x / 0.5)) < 1e-6;
-      ctx.strokeStyle = major ? '#ffffff26' : '#ffffff10';
+      ctx.strokeStyle = major ? COLOURS.gridMajor : COLOURS.grid;
       const [, sy] = toScreen({ x, y: 0 });
       ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(w, sy); ctx.stroke();
     }
     for (let y = Math.floor(br.y / step) * step; y <= tl.y; y += step) {
       const major = Math.abs(y / 0.5 - Math.round(y / 0.5)) < 1e-6;
-      ctx.strokeStyle = major ? '#ffffff26' : '#ffffff10';
+      ctx.strokeStyle = major ? COLOURS.gridMajor : COLOURS.grid;
       const [sx] = toScreen({ x: 0, y });
       ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, h); ctx.stroke();
     }
     // Reach circle around the base.
     const [bx, by] = toScreen({ x: 0, y: 0 });
-    ctx.strokeStyle = '#ffffff22';
+    ctx.strokeStyle = COLOURS.gridMajor;
     ctx.setLineDash([4, 4]);
     ctx.beginPath(); ctx.arc(bx, by, REACH_M * view.s, 0, Math.PI * 2); ctx.stroke();
     ctx.setLineDash([]);
@@ -223,15 +243,20 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
 
   function drawScene(ctx) {
     for (const object of scene) {
-      const wall = /wall|ceiling/i.test(object.id);
-      const c = object.colour || (wall ? { r: 0.85, g: 0.25, b: 0.25, a: 0.25 }
-        : object.id === 'table' ? { r: 0.5, g: 0.5, b: 0.5, a: 0.25 } : { r: 0.3, g: 0.7, b: 0.4, a: 0.45 });
+      if (HIDDEN_SCENE.test(object.id)) continue;
       polygon(ctx, object.polygon);
-      ctx.fillStyle = rgba(c, object.id === 'table' ? 0.6 : 1);
-      ctx.fill();
-      ctx.strokeStyle = rgba({ ...c, a: 0.9 });
       ctx.lineWidth = 1;
-      ctx.stroke();
+      if (object.id === 'table') {
+        // The background is the table surface: only its edge is drawn.
+        ctx.strokeStyle = COLOURS.muted;
+        ctx.stroke();
+      } else {
+        const c = object.colour || { r: 0.3, g: 0.6, b: 0.35, a: 0.45 };
+        ctx.fillStyle = rgba(c);
+        ctx.fill();
+        ctx.strokeStyle = rgba({ ...c, a: 0.9 });
+        ctx.stroke();
+      }
       const cx = object.polygon.reduce((a, p) => a + p.x, 0) / object.polygon.length;
       const cy = object.polygon.reduce((a, p) => a + p.y, 0) / object.polygon.length;
       const [sx, sy] = toScreen({ x: cx, y: cy });
@@ -241,7 +266,7 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
 
   function drawRobotBase(ctx) {
     const [sx, sy] = toScreen({ x: 0, y: 0 });
-    ctx.fillStyle = '#9aa3b2';
+    ctx.fillStyle = '#8c8c8c';
     ctx.beginPath(); ctx.arc(sx, sy, Math.max(6, 0.075 * view.s), 0, Math.PI * 2); ctx.fill();
     // Axes: x (red) up, y (green) left.
     const arrow = (dx, dy, colour) => {
@@ -250,10 +275,11 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
       ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey); ctx.stroke();
     };
     arrow(0.15, 0, '#e05050'); arrow(0, 0.15, '#50c060');
-    label(ctx, sx + 8, sy + 14, ['base_link'], '#c9ced8');
+    label(ctx, sx + 8, sy + 14, ['base_link'], COLOURS.muted);
   }
 
   function drawMarker(ctx, m) {
+    if (m.ns === 'port' && m.type === T.ARROW) return;  // drawn by drawPort at true size
     const pose = m.pose;
     const colour = rgba(m.color);
     const [px, py] = toScreen(pose.position);
@@ -286,7 +312,7 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
         break;
       case T.SPHERE: case T.CYLINDER:
         ctx.fillStyle = colour;
-        ctx.beginPath(); ctx.arc(px, py, Math.max(2.5, (Math.max(m.scale.x, m.scale.y) / 2) * view.s), 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(px, py, Math.max(1, (Math.max(m.scale.x, m.scale.y) / 2) * view.s), 0, Math.PI * 2); ctx.fill();
         break;
       case T.LINE_STRIP: case T.LINE_LIST: {
         ctx.strokeStyle = colour; ctx.lineWidth = Math.max(1, m.scale.x * view.s);
@@ -299,17 +325,20 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
         break;
       }
       case T.CUBE_LIST: case T.SPHERE_LIST: case T.POINTS: {
-        const r = Math.max(1.5, (m.scale.x / 2) * view.s);
+        // True size: each point is a dot of the marker's diameter (cable outline: 6 mm).
+        const r = Math.max(0.75, (m.scale.x / 2) * view.s);
         m.points.forEach((p, i) => {
           const [sx, sy] = toScreen(transform(pose, p));
           ctx.fillStyle = m.colors && m.colors[i] ? rgba(m.colors[i]) : colour;
-          ctx.fillRect(sx - r, sy - r, 2 * r, 2 * r);
+          ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI * 2); ctx.fill();
         });
         break;
       }
       case T.TEXT: {
         const lines = String(m.text || '').split('\n');
-        label(ctx, px + 6, py - 6 - 12 * (lines.length - 1), lines, rgba({ ...m.color, a: 1 }));
+        // RViz labels are white (for a dark view): near-white text is drawn dark here.
+        const light = 0.299 * m.color.r + 0.587 * m.color.g + 0.114 * m.color.b > 0.75;
+        label(ctx, px + 6, py - 6 - 12 * (lines.length - 1), lines, light ? COLOURS.ink : rgba({ ...m.color, a: 1 }));
         hits.push({ sx: px, sy: py, lines: [...lines, `x ${fmt(pose.position.x)}  y ${fmt(pose.position.y)}  z ${fmt(pose.position.z)} m`] });
         return;
       }
@@ -317,6 +346,20 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
         return;  // MESH_RESOURCE / TRIANGLE_LIST: not drawn from above
     }
     hits.push({ sx: px, sy: py, lines: [`${m.ns} ${m.id}`, `x ${fmt(pose.position.x)}  y ${fmt(pose.position.y)}  z ${fmt(pose.position.z)} m`] });
+  }
+
+  function drawPort(ctx, msg) {
+    const [narrow, wide] = PORT_OPENINGS[msg.connector_type];
+    polygon(ctx, boxFootprint(msg.pose, [narrow, wide, 0.001]));
+    ctx.fillStyle = '#1a1a1a';
+    ctx.fill();
+    ctx.strokeStyle = PORT_COLOURS[msg.connector_type];
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    const [sx, sy] = toScreen(msg.pose.position);
+    const p = msg.pose.position;
+    hits.push({ sx, sy, lines: [`port ${msg.port_id} (${msg.connector_type})`, `confidence ${Math.round(100 * msg.confidence)}%`,
+      `x ${fmt(p.x)}  y ${fmt(p.y)}  z ${fmt(p.z)} m`] });
   }
 
   function drawTarget(ctx, pose) {
@@ -331,7 +374,7 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
 
   function drawGripper(ctx, { pose, received }) {
     const stale = performance.now() / 1000 - received > TCP_STALE_S;
-    const colour = stale ? '#8a8f99' : '#ff8c1a';
+    const colour = stale ? COLOURS.gripperStale : COLOURS.gripper;
     const [sx, sy] = toScreen(pose.position);
     // Gripper heading: the TCP x axis seen from above (the plug tip points along -x).
     const [hx, hy] = toScreen(transform(pose, { x: -0.06, y: 0, z: 0 }));
@@ -360,7 +403,7 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
     let top = y;
     for (let k = 1; k <= 8 && overlaps(top); k += 1) top = y + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * (height + 2);
     placed.push({ x, y: top - 10, w: width, h: height });
-    ctx.lineWidth = 3; ctx.strokeStyle = '#000000b0'; ctx.fillStyle = colour;
+    ctx.lineWidth = 3; ctx.strokeStyle = '#f5ecdcd0'; ctx.fillStyle = colour;
     lines.forEach((line, i) => { ctx.strokeText(line, x, top + 12 * i); ctx.fillText(line, x, top + 12 * i); });
   }
 

@@ -240,11 +240,13 @@ then treats it as real for the RUN confirmations and refuses Start while it runs
 steps `/mission/next` (with its retries); Mission Reset also rearms motion after a stop. The
 motion execution gates are unchanged. Everything listens on 127.0.0.1 only.
 
-- Workspace map (looking down on base_link, x up, y left; grid 0.1 m): MoveIt planning-scene
-  objects (polled every 2 s from `/get_planning_scene`: table, walls, port box), everything on
+- Workspace map (looking down on base_link, x up, y left; grid 0.1 m; flat light-brown table
+  surface, everything to scale in metres): MoveIt planning-scene objects (polled every 2 s from
+  `/get_planning_scene`: table edge, port box; the safety walls are not drawn), ports from
+  `/port_pose` at their true opening size (USB-A blue, RJ45 yellow), everything else on
   `/cablebot/markers` and `/representative_path/targets` drawn like RViz (detections with their
   confidence labels, grasp/port arrows, cable outlines; markers expire with their lifetime), the
-  `/motion/target_pose` crosshair, and the gripper from `/dashboard/tcp_pose` (orange: x-y marker,
+  `/motion/target_pose` crosshair, and the gripper from `/dashboard/tcp_pose` (dark grey: x-y marker,
   heading, z as text; grey when older than 1.5 s). `tcp_pose` is a 5 Hz node started by `web`.
   Hover for coordinates, scroll to zoom, drag to pan, double-click or Fit to reset. Not drawn: the
   arm links and planned trajectories. Markers in frames other than base_link/world are skipped
