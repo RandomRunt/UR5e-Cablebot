@@ -20,6 +20,8 @@ export function forcePanel(ros) {
   let last = 0;
   ros.subscribe(TOPIC, 'geometry_msgs/msg/WrenchStamped', (m) => {
     const f = m.wrench.force;
+    // Fake hardware publishes NaN on this topic alongside the sim stand-in; skip it like the mission does.
+    if (![f.x, f.y, f.z].every(Number.isFinite)) return;
     chart.push([f.x, f.y, f.z]);
     last = performance.now();
   }, { throttleMs: 50 });
