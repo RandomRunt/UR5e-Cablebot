@@ -3,7 +3,11 @@
 Everything binds to 127.0.0.1, so the dashboard is reachable only on the machine
 running ROS. Open http://localhost:8000 after starting this launch.
 
-RViz in the browser: this launch starts a virtual X display (Xvfb, default :99) and
+By default the page shows a top-down workspace map (planning scene, /cablebot/markers,
+motion target and the gripper from tcp_pose) instead of RViz, and sessions started
+from the page run without RViz.
+
+RViz in the browser (rviz_view:=true): this launch starts a virtual X display (Xvfb, default :99) and
 shares it through x11vnc + noVNC. Start the robot launch afterwards with that display
 so its RViz window appears there, e.g.
 
@@ -36,7 +40,10 @@ def start(context):
              output='screen', parameters=[{'port': int(value('video_port')), 'address': HOST}]),
         # Starts/stops the sim or real robot session from the page (cablebot.sh web exports CABLEBOT_ROOT).
         Node(package='cablebot_bringup', executable='launch_manager', name='launch_manager', output='screen',
-             parameters=[{'display': value('display'), 'root': os.environ.get('CABLEBOT_ROOT', '')}]),
+             parameters=[{'display': value('display'), 'root': os.environ.get('CABLEBOT_ROOT', ''),
+                          'session_rviz': value('rviz_view').lower() == 'true'}]),
+        # Gripper position for the page's workspace map (5 Hz, from TF).
+        Node(package='cablebot_bringup', executable='tcp_pose', name='tcp_pose', output='screen'),
         ExecuteProcess(name='dashboard_http', output='screen',
                        cmd=['python3', '-m', 'http.server', value('port'), '--bind', HOST, '--directory', web_root]),
         LogInfo(msg='Dashboard: http://localhost:%s' % value('port')),
@@ -74,7 +81,9 @@ def generate_launch_description():
         DeclareLaunchArgument('port', default_value='8000', description='Dashboard page'),
         DeclareLaunchArgument('rosbridge_port', default_value='9090'),
         DeclareLaunchArgument('video_port', default_value='8080', description='web_video_server camera streams'),
-        DeclareLaunchArgument('rviz_view', default_value='true', choices=['true', 'false'],
+        # Default off: the page's top-down workspace map replaces RViz (much lighter). true = the old
+        # RViz view (virtual display + noVNC, and dashboard sessions start RViz on it).
+        DeclareLaunchArgument('rviz_view', default_value='false', choices=['true', 'false'],
                               description='Virtual display + noVNC so RViz shows in the dashboard'),
         DeclareLaunchArgument('display', default_value=':99', description='Virtual X display for RViz'),
         # Matches the RViz window in config/cablebot_dashboard.rviz (1280 x 690 at y 30). RViz is

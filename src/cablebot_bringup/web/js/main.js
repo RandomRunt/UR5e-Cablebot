@@ -1,4 +1,4 @@
-// Dashboard layout. Vital area (fits one screen): RViz as the background, cameras stacked
+// Dashboard layout. Vital area (fits one screen): top-down workspace map as the background, cameras stacked
 // on the left, mission top right. Debugging groups follow below. To add a panel, write a
 // module in panels/ that returns a Panel and place it below.
 import { config } from './config.js';
@@ -7,7 +7,7 @@ import { Group } from './panel.js';
 import { Session } from './session.js';
 import { missionPanel } from './panels/mission.js';
 import { detectionsPanel } from './panels/detections.js';
-import { rvizLayer } from './panels/rviz.js';
+import { workspaceView } from './panels/workspace.js';
 import { forcePanel } from './panels/force.js';
 import { cameraPanel } from './panels/camera.js';
 import { gripperControlPanel, fsrPanel } from './panels/gripper.js';
@@ -21,12 +21,14 @@ const session = new Session(ros);
 sessionControls(ros, session, document.getElementById('session'));
 
 // Vital area.
-rvizLayer(document.getElementById('rviz-layer'));
 const cameras = document.getElementById('cameras');
 cameras.append(
   cameraPanel({ id: 'camera-a', title: 'Camera A', topic: '/yolo/debug_image' }).element,
   cameraPanel({ id: 'camera-b', title: 'Camera B', topic: '/depth/debug_image' }).element);
-document.getElementById('mission').append(missionPanel(ros, session).element);
+const mission = document.getElementById('mission');
+mission.append(missionPanel(ros, session).element);
+// Fitted into the part of the screen the camera and mission overlays leave free.
+workspaceView(ros, document.getElementById('workspace-layer'), { avoid: [cameras, mission] });
 
 // Debugging, below the vital area.
 const debug = document.getElementById('debug-groups');

@@ -50,11 +50,14 @@ code { font: 12px ui-monospace, Menlo, monospace; background: var(--bg); padding
 .toggle::before { content: "\25BE"; }
 .collapsed > header .toggle::before { content: "\25B8"; }
 
-/* Vital area: exactly the window below the header. RViz fills it; overlays sit on top. */
+/* Vital area: exactly the window below the header. The workspace map fills it; overlays sit on top. */
 .vital { position: relative; height: calc(100vh - var(--header-h)); min-height: 440px; overflow: hidden; background: #1b1e23; }
-.rviz-layer { position: absolute; inset: 0; }
-.rviz { width: 100%; height: 100%; border: 0; display: block; background: #1b1e23; }
-.rviz-controls { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 6px;
+.workspace-layer { position: absolute; inset: 0; }
+.workspace { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+.workspace:active { cursor: grabbing; }
+.map-tip { position: absolute; z-index: 7; pointer-events: none; padding: 4px 8px; border-radius: 6px; font: 12px ui-monospace, Menlo, monospace;
+  color: #e3e6eb; background: #000000d0; border: 1px solid #ffffff30; white-space: nowrap; }
+.map-legend { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px;
   padding: 4px 6px 4px 10px; font-size: 12px; color: var(--muted); border-radius: 8px; z-index: 6;
   background: color-mix(in srgb, var(--surface) var(--overlay-alpha), transparent); border: 1px solid var(--border); }
 .overlay { position: absolute; z-index: 5; display: flex; flex-direction: column; gap: 8px; }

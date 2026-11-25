@@ -35,6 +35,7 @@ class LaunchManager(Node):
         self.declare_parameter('display', ':99')
         self.declare_parameter('real_config', '')  # '' = <root>/config/local/bringup.yaml
         self.declare_parameter('stop_timeout', 8.0)
+        self.declare_parameter('session_rviz', False)  # true = sessions start RViz (web.launch rviz_view:=true)
         self.root = self.get_parameter('root').value
         if not self.root or not os.path.isfile(os.path.join(self.root, 'scripts', 'cablebot.sh')):
             raise RuntimeError('Repository root unknown: start through scripts/cablebot.sh web '
@@ -91,8 +92,11 @@ class LaunchManager(Node):
                 return response
             env = dict(os.environ)
             display = self.get_parameter('display').value
+            if not self.get_parameter('session_rviz').value:
+                # The page's workspace map replaces RViz: no software-rendered RViz in the session.
+                command.insert(2, 'launch_rviz:=false')
             # RViz goes to the dashboard's virtual display when it is running.
-            if os.path.exists('/tmp/.X11-unix/X' + display.lstrip(':').split('.')[0]):
+            elif os.path.exists('/tmp/.X11-unix/X' + display.lstrip(':').split('.')[0]):
                 env['DISPLAY'] = display
                 # Software-rendered there: the lighter RViz config (no image panels, 10 fps).
                 light = os.path.join(self.root, 'src', 'cablebot_bringup', 'config', 'cablebot_dashboard.rviz')

@@ -27,7 +27,7 @@ whole simulation test plan unless something fails.
 
 1. Ubuntu 22.04 / ROS 2 Humble only (`scripts/env.sh` refuses anything else). Install and build:
    ```bash
-   sudo apt install ros-humble-rosbridge-suite ros-humble-web-video-server xvfb x11vnc novnc websockify
+   sudo apt install ros-humble-rosbridge-suite ros-humble-web-video-server   # + xvfb x11vnc novnc websockify for rviz_view:=true
    source /opt/ros/humble/setup.bash
    PYTHONNOUSERSITE=1 colcon build --symlink-install
    ```
@@ -46,15 +46,15 @@ whole simulation test plan unless something fails.
    ```
    Then the user opens http://localhost:8000 in a browser **on this machine**. Header badge "ROS"
    green and "no session" means it is up.
-4. In the page: header Sim or Real → Start. RViz (page background) and the cameras appear only while
-   a session runs, about 10-15 s after Start. Stop ends the session; STOP ALL stops motion and mission.
+4. In the page: header Sim or Real → Start. The workspace map (page background) fills in and the cameras
+   appear only while a session runs, about 10-15 s after Start. Stop ends the session; STOP ALL stops motion and mission.
 
 ## Branches
 
 | Branch | What |
 |---|---|
 | `web/dashboard` | Dashboard v1: panels, rosbridge, camera streams, RViz via Xvfb + noVNC |
-| `web/launcher` (this one, newest) | + start/stop sim or real robot from the page header; one-screen layout; 2026-11-25 fixes |
+| `web/launcher` (this one, newest) | + start/stop sim or real robot from the page header; one-screen layout; 2026-11-25 fixes; top-down workspace map instead of RViz; fast-forwarded to `Revised_Motion_Rviz` c6359a7 |
 
 Both are based on `origin/Revised_Motion_Rviz` a9ed86d (stage retries, `port_reverse_fallback`,
 `port_flip_<type>`, contact descent without back-off). That base is **not** `ros2/staging`: it lacks
@@ -75,10 +75,18 @@ staging's 8413f7a (YOLO model `cablebot_perception/models/cablebot_yolo.pt`, `yo
   `js/panel.js` (Group/Panel: collapse, maximise, visibility callbacks), `js/ros.js` (reconnect,
   promise service calls), `js/session.js` (session state, typed RUN gate), one file per panel in
   `js/panels/`, layout in `js/main.js`. Layout (user's design, 2026-11-24): header = Sim|Real, velocity,
-  Start/Stop, STOP ALL; one screen below (must fit 1080x720) = RViz background, cameras stacked on the
+  Start/Stop, STOP ALL; one screen below (must fit 1080x720) = workspace map background, cameras stacked on the
   left, Mission control top right; everything else (Detections, Wrist force, Gripper commands, FSR,
   Session details, ROS log) under Debugging below the fold. The user removed the UR robot panel (the
   pendant handles power/brakes/protective stops) and the Arm motion panel (Mission Reset rearms motion).
+- Workspace map (`js/panels/workspace.js`, user's request 2026-11-25, replaces RViz to save CPU): top-down
+  canvas of the planning scene (`/get_planning_scene` every 2 s), `/cablebot/markers` and
+  `/representative_path/targets` drawn like RViz (confidence labels, arrows, outlines, lifetimes),
+  `/motion/target_pose`, and the gripper x-y with z as text from the new 5 Hz `tcp_pose` node
+  (`/dashboard/tcp_pose`, started by `web.launch.py`). Page sessions run `launch_rviz:=false` unless
+  `web.launch.py rviz_view:=true` (then the old Xvfb/noVNC RViz view). **Next feature the user wants:**
+  click a cable and a port on the map to choose which goes where; not started (objects are drawn as
+  hit-testable items so selection can be added).
 - Camera panels: topic picked per panel (remembered per browser). `/yolo/debug_image` (Camera A
   default) needs the real YOLO node, so it is blank in the default sim; `/depth/debug_image` (Camera B
   default) is the `cable_pose_estimator` overlay; `/camera/camera/color/image_raw` is the plain D435.
@@ -103,7 +111,7 @@ Open, waiting on the user's decision:
   after 5 s); in one of three stops `ros2_control_node` did too, the stop passed `stop_timeout` (8 s)
   and the page showed "Session did not stop; killed" (exit -9). No processes were left in any stop.
   Recommended: raise `stop_timeout` (launch_manager parameter) to about 15 s.
-- **No hint for the empty RViz background** when no session runs (users read it as broken).
+- (Resolved by the map: the background now always shows the grid, base and reach circle.)
 
 Not tested: stages after `scan_workspace` (the default sim layout fails the scan, the known
 2026-11-18 issue, not a dashboard fault), the "Run to end" button (`confirm()` dialog), the 1080x720

@@ -215,13 +215,13 @@ stack. Never run on the robot or with the dashboard packages installed (2026-11-
 
 ```bash
 sudo apt install ros-humble-rosbridge-suite ros-humble-web-video-server   # once
-sudo apt install xvfb x11vnc novnc websockify                             # once, for RViz in the page
+sudo apt install xvfb x11vnc novnc websockify                             # optional: only for rviz_view:=true
 scripts/cablebot.sh web                        # then open http://localhost:8000
 ```
 
 Layout: the header holds Sim | Real, the real-robot velocity scale, Start / Stop for the session
 and STOP ALL (`/motion/stop`, `/mission/stop`, `/gripper/stop`). Below it, one screen (fits
-1080x720) shows RViz as the background, the two camera streams stacked on the left (topic chosen
+1080x720) shows a top-down workspace map as the background, the two camera streams stacked on the left (topic chosen
 in each header) and Mission control top right (stages, Next stage / Run to end / Reset / Stop).
 Everything else is under Debugging further down: Detections, Wrist force, Gripper commands, FSR
 telemetry, Session details (real-robot checks, log tail) and the ROS log. Panels collapse or
@@ -230,18 +230,27 @@ handled on the pendant.
 
 Start launches the session through `launch_manager`: `cablebot.sh sim-mission`, or the same
 `pickup` launch as `real-run` with `config/local/bringup.yaml`, execution enabled, velocity scale
-0.1 by default, and RViz on the page's virtual display. Real starts only when every `real-run`
+0.1 by default, and no RViz (`launch_rviz:=false`; the map replaces it). Real starts only when every `real-run`
 check passes (Session details shows them). Starting never moves the arm; unless a page-started
 simulation is running, Next stage / Run to end ask for a typed `RUN` before `home` and again
 after the scan (showing the detected cable and box), as `real-run` does. Stop calls
 `/motion/stop` and `/mission/stop`, then Ctrl-C to the session; stopping `web` also stops it. A
-launch started from a terminal still works (`DISPLAY=:99 ...` for RViz in the page); the page
+launch started from a terminal still works (its RViz opens on the desktop as usual); the page
 then treats it as real for the RUN confirmations and refuses Start while it runs. Run to end
 steps `/mission/next` (with its retries); Mission Reset also rearms motion after a stop. The
 motion execution gates are unchanged. Everything listens on 127.0.0.1 only.
 
-- RViz runs on the virtual display `:99` (Xvfb) shown through noVNC; without `DISPLAY=:99` it
-  opens on the desktop as before. `rviz_view:=false` skips the virtual display.
+- Workspace map (looking down on base_link, x up, y left; grid 0.1 m): MoveIt planning-scene
+  objects (polled every 2 s from `/get_planning_scene`: table, walls, port box), everything on
+  `/cablebot/markers` and `/representative_path/targets` drawn like RViz (detections with their
+  confidence labels, grasp/port arrows, cable outlines; markers expire with their lifetime), the
+  `/motion/target_pose` crosshair, and the gripper from `/dashboard/tcp_pose` (orange: x-y marker,
+  heading, z as text; grey when older than 1.5 s). `tcp_pose` is a 5 Hz node started by `web`.
+  Hover for coordinates, scroll to zoom, drag to pan, double-click or Fit to reset. Not drawn: the
+  arm links and planned trajectories. Markers in frames other than base_link/world are skipped
+  (counted in the map legend).
+- `rviz_view:=true` brings back the old RViz view: Xvfb `:99` + x11vnc + noVNC, page sessions start
+  RViz there (lighter `cablebot_dashboard.rviz`), and the map legend's RViz button opens it.
 - Ports: page 8000, rosbridge 9090, camera streams 8080, noVNC 6080 (launch arguments `port`,
   `rosbridge_port`, `video_port`, `novnc_port`; the page takes the same names as URL query
   parameters).
