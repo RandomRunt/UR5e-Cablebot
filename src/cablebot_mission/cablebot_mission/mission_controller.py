@@ -29,12 +29,13 @@ from std_srvs.srv import Trigger, SetBool
 from tf2_ros import Buffer, TransformListener
 from cablebot_interfaces.action import ExecuteTask
 from cablebot_interfaces.msg import BoxDetection, ConnectorDetection, PortDetection
-from cablebot_interfaces.srv import GripperControl, MoveToNamed, MoveToPose
+from cablebot_interfaces.srv import GripperControl, MoveToNamed, MoveToPose, SelectTarget
 from moveit_msgs.msg import CollisionObject, PlanningScene
 from moveit_msgs.srv import ApplyPlanningScene
 from shape_msgs.msg import SolidPrimitive
 from .geometry import make_pose, pick_tool_q, plug_tip_yaw, port_tcp_pose, q_multiply, q_normalise, q_rotate
 from .sequence import STEPS, Sequence
+from .targets import ChoiceConflict, Targets
 
 
 class InsertionCheckFailed(RuntimeError):
@@ -123,12 +124,21 @@ class MissionController(Node):
                         insertion_search_step=0.0015,   # m between sideways tries when the plug lands on the surface
                         insertion_search_radius=0.0045, # m: farthest sideways try from the target (0 = no search)
                         insertion_first_reach=0.010,    # m: first press goes this much past the expected seat
-                        insertion_entry_travel=0.006)   # m moved after the first resistance = went in (real surface: USB-A 0.8, RJ45 latch 4.2)
+                        insertion_entry_travel=0.006,   # m moved after the first resistance = went in (real surface: USB-A 0.8, RJ45 latch 4.2)
+                        # Dashboard choice and closed ports (targets.py). A port is closed once a plug
+                        # was released into it, or when a fresh same-type cable head is seen within
+                        # closed_port_distance of it; ports are told apart within port_match_distance.
+                        closed_port_distance=0.01, port_match_distance=0.02)
         for key, value in defaults.items():
             self.declare_parameter(key, value)
         self.group = ReentrantCallbackGroup()
         self.sequence = Sequence()
         self.lock = threading.Lock()
+        self.targets = Targets(float(self.param('closed_port_distance')), float(self.param('port_match_distance')))
+        self.targets_lock = threading.Lock()
+        self.conflict = None   # {stage, need, message} while waiting for the operator to choose again
+        self.port_detected = None   # chosen port before port_offset, for marking it closed
+        self.holding = False   # a plug is in the gripper (close_gripper .. release)
         self.cancel = threading.Event()
         self.connectors = deque(maxlen=60)
         self.boxes = deque(maxlen=30)
@@ -191,6 +201,9 @@ class MissionController(Node):
         self.create_service(Trigger, '/mission/next', self.next, callback_group=self.group)
         self.create_service(Trigger, '/mission/reset', self.reset, callback_group=self.group)
         self.create_service(Trigger, '/mission/stop', self.stop_mission, callback_group=self.group)
+        self.create_service(SelectTarget, '/mission/select', self.select_target, callback_group=self.group)
+        self.targets_pub = self.create_publisher(String, '/mission/targets', 10)
+        self.create_timer(0.5, self.update_targets, callback_group=self.group)
         self.server = ActionServer(self, ExecuteTask, '/execute_task', self.execute,
                                    goal_callback=self.goal, cancel_callback=self.cancel_goal,
                                    callback_group=self.group)
@@ -203,7 +216,73 @@ class MissionController(Node):
     def publish_status(self):
         self.status_pub.publish(String(data=json.dumps(dict(
             next=self.sequence.next_step, failed=self.sequence.failed,
-            busy=self.lock.locked(), stopped=self.cancel.is_set()))))
+            busy=self.lock.locked(), stopped=self.cancel.is_set(), choice=self.conflict))))
+
+    # --- dashboard choice and closed ports (targets.py) ---------------------------------
+    def publish_targets(self):
+        with self.targets_lock:
+            data = dict(self.targets.as_dict(), conflict=self.conflict)
+        self.targets_pub.publish(String(data=json.dumps(data)))
+
+    def update_targets(self):
+        """Vision rule for closed ports, then publish. Paused while a plug is held: the camera
+        then sees the carried plug over the target port before it is inserted."""
+        if not self.holding:
+            fresh = lambda source: [m for m in list(source) if self.fresh(m)]
+            cables = [(m.connector_type, (m.connector_pose.position.x, m.connector_pose.position.y))
+                      for m in fresh(self.connectors) if m.header.frame_id == self.param('frame')]
+            ports = [(m.connector_type, (m.pose.position.x, m.pose.position.y))
+                     for m in fresh(self.ports) if m.header.frame_id == self.param('frame')]
+            with self.targets_lock:
+                closed = self.targets.update_from_vision(cables, ports)
+            for port_type, (x, y) in closed:
+                self.get_logger().info('%s port at (%.3f, %.3f) closed: a %s cable head is on it'
+                                       % (port_type, x, y, port_type))
+        self.publish_targets()
+
+    def select_target(self, request, response):
+        with self.targets_lock:
+            if request.clear:
+                self.targets.clear_selection()
+                response.success, response.message = True, 'Choice cleared'
+            else:
+                index = self.sequence.index
+                if (self.conflict is None and STEPS.index('scan_workspace') < index < len(STEPS)):
+                    response.message = ('This cycle already has its cable; choose after it completes, '
+                                        'or reset the mission')
+                elif self.conflict and self.conflict['need'] == 'port' and request.port_type != self.connector_type:
+                    response.message = f'The gripper holds a {self.connector_type} cable: choose a {self.connector_type} port'
+                else:
+                    try:
+                        self.targets.select((request.cable_x, request.cable_y), request.cable_type,
+                                            (request.port_x, request.port_y), request.port_type)
+                    except ValueError as ex:
+                        response.message = str(ex)
+                    else:
+                        response.success = True
+                        response.message = 'Chosen: %s cable at (%.3f, %.3f) -> port at (%.3f, %.3f)' % (
+                            request.cable_type, request.cable_x, request.cable_y, request.port_x, request.port_y)
+                        if self.conflict:
+                            # Resume where the choice matters: back home for a new cable (not gripped
+                            # yet), or the port check for the held one.
+                            stage = 'home' if self.conflict['need'] == 'cable' else 'observe_ports'
+                            self.sequence.index = STEPS.index(stage)
+                            response.message += f'; mission continues from {stage}'
+                            self.conflict = None
+        if response.success:
+            self.get_logger().info(response.message)
+        self.publish_targets()
+        self.publish_status()
+        return response
+
+    def conflict_stop(self, stage, ex):
+        """Stop without failing: the operator chooses again on the map, then the mission resumes."""
+        with self.targets_lock:
+            self.targets.clear_selection()
+            self.conflict = dict(stage=stage, need=ex.need, message=str(ex))
+        self.get_logger().warn(f'{stage}: {ex}. Waiting for a new choice on the dashboard map')
+        self.publish_targets()
+        return f'Choose again on the map ({stage}): {ex}'
 
     def wait(self, future, timeout):
         end = time.monotonic() + timeout
@@ -265,9 +344,14 @@ class MissionController(Node):
         # Needed at the scan only: move_cable lines the gripper up with it, and a close-up
         # without direction keeps that orientation (the camera may not see the whole plug end).
         need = need_direction and self.param('require_cable_direction') and self.param('use_detected_yaw')
+        selection = self.targets.selection
+        if near is None and selection:
+            near = (selection['cable']['x'], selection['cable']['y'])   # the dashboard's choice
+        position = lambda m: self.as_base(m.header, m.grasp_pose.position)
+        # Never a cable whose head is on a closed port (it is plugged in).
+        accept = lambda m: (not need or m.orientation_resolved) and not self.targets.cable_blocked(position(m)[:2])
         try:
-            msg, x, y = self.observe('cable', self.connectors, lambda m: self.as_base(m.header, m.grasp_pose.position),
-                                     after_ns, near, accept=(lambda m: m.orientation_resolved) if need else None)
+            msg, x, y = self.observe('cable', self.connectors, position, after_ns, near, accept=accept)
         except RuntimeError:
             if need:
                 raise RuntimeError('No cable detection with the plug direction: the gripper is never '
@@ -388,9 +472,22 @@ class MissionController(Node):
         return (tr.x, tr.y, tr.z), q_normalise((r.x, r.y, r.z, r.w))
 
     def detected_port(self, after_ns):
-        msg, x, y = self.observe('%s port' % self.connector_type, self.ports,
-                                 lambda m: (m.pose.position.x, m.pose.position.y), after_ns,
-                                 accept=lambda m: m.connector_type == self.connector_type)
+        position = lambda m: (m.pose.position.x, m.pose.position.y)
+        selection = self.targets.selection
+        if selection:
+            # The chosen port, whatever it is labelled now; then re-check it.
+            msg, x, y = self.observe('chosen port', self.ports, position, after_ns,
+                                     near=(selection['port']['x'], selection['port']['y']))
+            if msg.connector_type != self.connector_type:
+                raise ChoiceConflict(f'the chosen port now looks like {msg.connector_type}, '
+                                     f'the gripper holds a {self.connector_type} cable', 'port')
+            if self.targets.is_closed((x, y)):
+                raise ChoiceConflict('the chosen port is already closed', 'port')
+        else:
+            msg, x, y = self.observe('open %s port' % self.connector_type, self.ports, position, after_ns,
+                                     accept=lambda m: (m.connector_type == self.connector_type
+                                                       and not self.targets.is_closed(position(m))))
+        self.port_detected = ((x, y), msg.connector_type)
         o = msg.pose.orientation
         return (x, y, msg.pose.position.z), q_normalise((o.x, o.y, o.z, o.w))
 
@@ -938,6 +1035,10 @@ class MissionController(Node):
                 self.scan_reference = None
         elif stage == 'scan_workspace':
             msg = self.scan_with_fallback()
+            selection = self.targets.selection
+            if selection and msg.connector_type != selection['cable']['type']:
+                raise ChoiceConflict(f"the chosen cable now looks like {msg.connector_type} "
+                                     f"(chosen as {selection['cable']['type']})", 'cable')
             self.rescans_done = 0   # new cable: box rescans count from zero
             self.cable_scan = msg
             self.grasp = self.grasp_in_base(msg)
@@ -951,6 +1052,9 @@ class MissionController(Node):
             # Close-up: much better position and direction than the view from home.
             g = self.grasp.pose.position
             msg = self.observe_cable(self.depth_after_ns, near=(g.x, g.y), need_direction=False)
+            if msg.connector_type != self.connector_type:
+                raise ChoiceConflict(f'the close-up sees a {msg.connector_type} cable; the scan saw '
+                                     f'{self.connector_type}', 'cable')
             o = self.grasp.pose.orientation
             self.grasp = self.grasp_in_base(msg, reference=(o.x, o.y, o.z, o.w))
             self.connector_type = msg.connector_type
@@ -969,6 +1073,7 @@ class MissionController(Node):
                 self.move_to(self.grasp, cartesian=True)
         elif stage == 'close_gripper':
             self.grip(self.param('closed_width'), require_object=True)
+            self.holding = True   # pauses the vision rule for closed ports
             self.call(self.payload, SetBool.Request(data=True))
         elif stage == 'lift':
             lift = copy.deepcopy(self.grasp)
@@ -1057,6 +1162,11 @@ class MissionController(Node):
                 raise
         elif stage == 'release':
             self.grip(self.param('open_width'))
+            self.holding = False
+            if self.port_detected:
+                with self.targets_lock:
+                    self.targets.mark_closed(self.port_detected[0], self.port_detected[1], 'inserted')
+                self.publish_targets()
             self.call(self.payload, SetBool.Request(data=False))
             self.call(self.contact, SetBool.Request(data=False))
         elif stage == 'retreat':
@@ -1069,6 +1179,8 @@ class MissionController(Node):
             self.move_to(staging, cartesian=True)
         elif stage == 'return_home':
             self.call(self.named, MoveToNamed.Request(name='home', execute=True))
+            with self.targets_lock:
+                self.targets.clear_selection()   # a choice lasts one cycle
         self.sequence.advance()
         self.publish_status()
         return f'{stage} succeeded; next={self.sequence.next_step}'
@@ -1085,6 +1197,8 @@ class MissionController(Node):
             try:
                 return self.perform()
             except Exception as ex:
+                if isinstance(ex, ChoiceConflict):
+                    raise   # the operator chooses again; retrying cannot resolve it
                 reason = str(ex)
                 if (self.cancel.is_set() or self.sequence.failed or isinstance(ex, InsertionCheckFailed)
                         or (give_up and give_up(ex))):
@@ -1194,9 +1308,12 @@ class MissionController(Node):
         if not self.lock.acquire(blocking=False):
             response.message = 'Mission busy'
             return response
+        stage = self.sequence.next_step
         try:
             response.message = self.perform_with_retries()
             response.success = True
+        except ChoiceConflict as ex:
+            response.message = self.conflict_stop(stage, ex)
         except Exception as ex:
             self.sequence.fail()
             self.cancel.set()
@@ -1222,6 +1339,12 @@ class MissionController(Node):
                 self.call(self.table_contact, SetBool.Request(data=False))
             self.sequence = Sequence()
             self.cable_scan = self.box = self.port = self.grasp = self.seated = self.connector_type = None
+            with self.targets_lock:
+                self.targets.reset()   # closed ports open again, choice dropped
+                self.conflict = None
+            self.holding = False
+            self.port_detected = None
+            self.publish_targets()
             self.rescans_done = 0
             response.success = True
             response.message = 'Sequence reset; motion latch rearmed; robot/grip/payload state unchanged'
@@ -1276,6 +1399,9 @@ class MissionController(Node):
             result.success = True
             result.reason = 'Cable cycle complete: inserted, released, robot at home'
             handle.succeed()
+        except ChoiceConflict as ex:
+            result.reason = self.conflict_stop(self.sequence.next_step, ex)
+            handle.abort()
         except Exception as ex:
             self.sequence.fail()
             self.cancel.set()

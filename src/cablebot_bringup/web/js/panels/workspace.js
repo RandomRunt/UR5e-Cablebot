@@ -3,6 +3,8 @@
 // same sources: MoveIt planning-scene objects (polled), /cablebot/markers (detections with
 // their confidence labels, cable outlines), /representative_path/targets, the motion target,
 // and the gripper from /dashboard/tcp_pose (x-y marker, z as text). Redraws only on change.
+// Click a cable, then a port, then Confirm: /mission/select (one cycle). Closed ports from
+// /mission/targets get a red cross; a mission stopped by a choice conflict asks to choose again.
 import { config } from '../config.js';
 import { el, fmt } from '../panel.js';
 
@@ -74,10 +76,19 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
   const rviz = el('a', { class: 'btn small', href: `${config.novncUrl}/vnc.html?autoconnect=true&resize=scale`,
     target: '_blank', rel: 'noopener', title: 'Only with web.launch rviz_view:=true' }, 'RViz');
   const legend = el('div', { class: 'map-legend' }, el('span', {}, 'Top-down · grid 0.1 m'), counts, fit, rviz);
-  container.append(canvas, tip, legend);
+  const choiceText = el('span', {});
+  const confirmChoice = el('button', { class: 'btn small primary', type: 'button' }, 'Confirm');
+  const clearChoice = el('button', { class: 'btn small', type: 'button' }, 'Clear');
+  const choice = el('div', { class: 'map-choice' }, choiceText, confirmChoice, clearChoice);
+  container.append(canvas, tip, choice, legend);
 
   const markers = new Map();  // "topic|ns|id" -> { m, expires }
   const ports = new Map();    // port_id -> { msg, expires }
+  const cables = new Map();   // connector_id -> { msg, expires } (clickable)
+  let targets = { selection: null, closed: [], conflict: null };  // from the mission
+  let pick = { cable: null, port: null };  // this page's choice, not yet confirmed
+  let clickables = [];        // [{ sx, sy, kind, item }] rebuilt each draw
+  let notice = '';            // last refusal / hint for the choice bar
   let scene = [];             // [{ id, polygon, colour, area }]
   let tcp = null;             // { pose, received }
   let target = null;          // pose
@@ -141,6 +152,16 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
   });
   // Ports at their true opening size (the RViz port arrows point straight down, so from above
   // they would only be a dot). Labels with the confidence still come from /cablebot/markers.
+  ros.subscribe('/cable_pose', 'cablebot_interfaces/msg/ConnectorDetection', (msg) => {
+    if (!MAP_FRAMES.has(msg.header.frame_id) || !PORT_OPENINGS[msg.connector_type]) return;
+    cables.set(msg.connector_id, { msg, expires: performance.now() / 1000 + PORT_LIFETIME_S });
+    redraw();
+  }, { queueLength: 10 });
+  ros.subscribe('/mission/targets', 'std_msgs/msg/String', (msg) => {
+    try { targets = JSON.parse(msg.data); } catch { return; }
+    updateChoice();
+    redraw();
+  });
   ros.subscribe('/port_pose', 'cablebot_interfaces/msg/PortDetection', (msg) => {
     if (!MAP_FRAMES.has(msg.header.frame_id) || !PORT_OPENINGS[msg.connector_type]) return;
     ports.set(msg.port_id || msg.connector_type, { msg, expires: performance.now() / 1000 + PORT_LIFETIME_S });
@@ -185,7 +206,7 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
   setInterval(() => {
     const now = performance.now() / 1000;
     let changed = false;
-    for (const map of [markers, ports]) {
+    for (const map of [markers, ports, cables]) {
       for (const [key, entry] of map) if (entry.expires < now) { map.delete(key); changed = true; }
     }
     if (changed || (tcp && now - tcp.received > TCP_STALE_S)) redraw();
@@ -210,7 +231,13 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
     drawScene(ctx);
     drawRobotBase(ctx);
     for (const { m } of markers.values()) drawMarker(ctx, m);
+    clickables = [];
     for (const { msg } of ports.values()) drawPort(ctx, msg);
+    for (const { msg } of cables.values()) {
+      const [sx, sy] = toScreen(msg.grasp_pose.position);
+      clickables.push({ sx, sy, kind: 'cable', item: msg });
+    }
+    drawChoice(ctx);
     if (target) drawTarget(ctx, target);
     if (tcp) drawGripper(ctx, tcp);
     const live = [...markers.values()].filter((e) => e.m.type === T.TEXT).length;
@@ -357,10 +384,128 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
     ctx.lineWidth = 2;
     ctx.stroke();
     const [sx, sy] = toScreen(msg.pose.position);
+    const blocked = isClosed(msg.pose.position) || (pick.cable && pick.cable.type !== msg.connector_type);
+    if (blocked) {   // cannot take the picked cable (wrong type) or already closed
+      ctx.fillStyle = '#d9c4a3b0';
+      ctx.beginPath(); ctx.arc(sx, sy, Math.max(8, 0.012 * view.s), 0, Math.PI * 2); ctx.fill();
+    }
+    clickables.push({ sx, sy, kind: 'port', item: msg });
     const p = msg.pose.position;
     hits.push({ sx, sy, lines: [`port ${msg.port_id} (${msg.connector_type})`, `confidence ${Math.round(100 * msg.confidence)}%`,
       `x ${fmt(p.x)}  y ${fmt(p.y)}  z ${fmt(p.z)} m`] });
   }
+
+  const MATCH_M = 0.02;  // same port (mission port_match_distance)
+  const near = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) <= MATCH_M;
+  const isClosed = (p) => (targets.closed || []).some((c) => near(c, p));
+
+  // Closed ports (red cross), and the cable -> port choice: the mission's confirmed one
+  // (solid) or this page's pick (dashed).
+  function drawChoice(ctx) {
+    for (const c of targets.closed || []) {
+      const [sx, sy] = toScreen(c);
+      const r = Math.max(9, 0.014 * view.s);
+      ctx.strokeStyle = '#d62828'; ctx.lineWidth = 3.5; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(sx - r, sy - r); ctx.lineTo(sx + r, sy + r);
+      ctx.moveTo(sx + r, sy - r); ctx.lineTo(sx - r, sy + r); ctx.stroke();
+      ctx.lineCap = 'butt';
+      hits.push({ sx, sy, lines: [`closed ${c.type} port`, c.source === 'inserted' ? 'plug inserted by the mission'
+        : 'cable head seen on it', `x ${fmt(c.x)}  y ${fmt(c.y)} m`] });
+    }
+    const draw = (cable, port, dashed) => {
+      ctx.strokeStyle = '#1f5fbf'; ctx.lineWidth = 2.5;
+      ctx.setLineDash(dashed ? [5, 4] : []);
+      const ring = (p) => {
+        const [sx, sy] = toScreen(p);
+        ctx.beginPath(); ctx.arc(sx, sy, Math.max(12, 0.025 * view.s), 0, Math.PI * 2); ctx.stroke();
+        return [sx, sy];
+      };
+      const a = cable && ring(cable);
+      const b = port && ring(port);
+      if (a && b) { ctx.beginPath(); ctx.moveTo(...a); ctx.lineTo(...b); ctx.stroke(); }
+      ctx.setLineDash([]);
+    };
+    const s = targets.selection;
+    if (s) draw(s.cable, s.port, false);
+    if (pick.cable || pick.port) draw(pick.cable, pick.port, true);
+  }
+
+  // The bar above the legend: what is picked, what the mission has, and conflicts.
+  function updateChoice() {
+    const s = targets.selection;
+    const describe = (c, p) => `${c ? `${c.type} cable (${fmt(c.x, 2)}, ${fmt(c.y, 2)})` : 'click a cable'} → `
+      + `${p ? `port (${fmt(p.x, 2)}, ${fmt(p.y, 2)})` : 'click a port'}`;
+    choice.dataset.tone = targets.conflict ? 'bad' : '';
+    if (pick.cable || pick.port) {
+      choiceText.textContent = (targets.conflict ? `Choose again: ${targets.conflict.message}. ` : '')
+        + describe(pick.cable, pick.port) + (notice ? ` · ${notice}` : '');
+    } else if (targets.conflict) {
+      choiceText.textContent = `Mission stopped at ${targets.conflict.stage}: ${targets.conflict.message}. `
+        + `Click ${targets.conflict.need === 'port' ? 'the cable and a new port' : 'a cable and a port'} to choose again.`;
+    } else if (s) {
+      choiceText.textContent = `Next cycle: ${describe(s.cable, s.port)}`;
+    } else {
+      choiceText.textContent = notice || 'Click a cable, then a port, to choose the pair (otherwise the mission picks).';
+    }
+    confirmChoice.hidden = !(pick.cable && pick.port);
+    clearChoice.hidden = !(pick.cable || pick.port || s);
+  }
+
+  function clickAt(mx, my) {
+    let best = null, bestD = 16;
+    for (const c of clickables) {
+      const d = Math.hypot(c.sx - mx, c.sy - my);
+      if (d < bestD) { best = c; bestD = d; }
+    }
+    notice = '';
+    if (!best) return;
+    if (best.kind === 'cable') {
+      const m = best.item;
+      const p = m.grasp_pose.position;
+      if (isClosed(p)) notice = 'that cable is plugged into a closed port';
+      else {
+        pick = { cable: { x: p.x, y: p.y, type: m.connector_type, id: m.connector_id }, port: null };
+      }
+    } else {
+      const m = best.item;
+      const p = m.pose.position;
+      if (!pick.cable) notice = 'click a cable first';
+      else if (isClosed(p)) notice = 'that port is closed';
+      else if (m.connector_type !== pick.cable.type) notice = `a ${pick.cable.type} cable does not fit a ${m.connector_type} port`;
+      else pick = { ...pick, port: { x: p.x, y: p.y, type: m.connector_type, id: m.port_id } };
+    }
+    updateChoice();
+    redraw();
+  }
+
+  confirmChoice.addEventListener('click', async () => {
+    const c = pick.cable, p = pick.port;
+    confirmChoice.disabled = true;
+    try {
+      const reply = await ros.call('/mission/select', 'cablebot_interfaces/srv/SelectTarget', {
+        cable_x: c.x, cable_y: c.y, cable_type: c.type, port_x: p.x, port_y: p.y, port_type: p.type, clear: false }, 10000);
+      notice = reply.message;
+      if (reply.success) pick = { cable: null, port: null };
+    } catch (error) {
+      notice = error.message;
+    } finally {
+      confirmChoice.disabled = false;
+      updateChoice(); redraw();
+    }
+  });
+  clearChoice.addEventListener('click', async () => {
+    const hadPick = pick.cable || pick.port;
+    pick = { cable: null, port: null };
+    notice = '';
+    if (!hadPick && targets.selection) {
+      try {
+        const reply = await ros.call('/mission/select', 'cablebot_interfaces/srv/SelectTarget', { clear: true }, 10000);
+        notice = reply.message;
+      } catch (error) { notice = error.message; }
+    }
+    updateChoice(); redraw();
+  });
+  updateChoice();
 
   function drawTarget(ctx, pose) {
     const [sx, sy] = toScreen(pose.position);
@@ -409,8 +554,19 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
 
   // --- interaction: hover details, wheel zoom, drag pan, double-click / Fit -----------
   let drag = null;
-  canvas.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); });
-  canvas.addEventListener('pointerup', () => { drag = null; });
+  let press = null;   // where the pointer went down: little movement = a click, not a pan
+  canvas.addEventListener('pointerdown', (e) => {
+    drag = { x: e.clientX, y: e.clientY }; press = { x: e.clientX, y: e.clientY };
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointerup', (e) => {
+    drag = null;
+    if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) < 4) {
+      const rect = canvas.getBoundingClientRect();
+      clickAt(e.clientX - rect.left, e.clientY - rect.top);
+    }
+    press = null;
+  });
   canvas.addEventListener('pointermove', (e) => {
     const rect = canvas.getBoundingClientRect();
     const mx = e.clientX - rect.left, my = e.clientY - rect.top;

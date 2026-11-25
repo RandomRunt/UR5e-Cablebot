@@ -8,8 +8,8 @@
 #   5. starts the real session (launch with execution enabled; the arm does not move yet)
 #   6. powers on the UR5e, releases the brakes and sends the robot program (pendant in Remote Control)
 #   7. opens http://localhost:8000
-# The arm moves only from the page's Mission control, which asks for a typed RUN before HOME and
-# again after the scan. Ctrl-C here stops the session and the web stack.
+# The arm moves only from the page's Mission control (Next stage / Run to end). Ctrl-C here stops
+# the session and the web stack.
 set -u
 root="${CABLEBOT_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 config=''
@@ -119,7 +119,7 @@ wait_for 'the mission' 120 service_up /mission/next
 url='http://localhost:8000'
 echo
 echo "Ready. Open $url (this machine only)."
-echo "Mission control (top right): Next stage. It asks for a typed RUN before HOME and after the scan."
+echo "Mission control (top right): Next stage or Run to end. Pick a cable and a port on the map first if you want a specific pair."
 echo "Hand on the e-stop. Ctrl-C here stops the session and the dashboard."
 "$open_browser" && command -v xdg-open >/dev/null && (xdg-open "$url" >/dev/null 2>&1 &)
 while kill -0 "$web" 2>/dev/null; do sleep 1; done

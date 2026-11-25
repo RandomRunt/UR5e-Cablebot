@@ -18,8 +18,9 @@ whole simulation test plan unless something fails.
 - No subagents unless asked. Bound slow shell commands with `timeout`.
 - Goal for this work: **as much as possible in the browser** instead of terminals. The dashboard is
   reachable only on the machine running ROS (everything binds 127.0.0.1); keep it that way.
-- The user chose to allow starting the **real** robot from the page, with the same checks and typed
-  `RUN` confirmations as `scripts/cablebot.sh real-run`. Do not weaken those gates or the motion
+- The user chose to allow starting the **real** robot from the page, with the same checks as
+  `scripts/cablebot.sh real-run`. On 2026-11-25 the user had all typed `RUN` confirmations removed
+  (page and `real-run`); do not add them back unasked. Do not weaken the real-robot checks or the motion
   execution gates (`execute`, `scene_ready`, `pickup_orientation_calibrated`,
   `payload_geometry_configured`).
 
@@ -73,7 +74,7 @@ staging's 8413f7a (YOLO model `cablebot_perception/models/cablebot_yolo.pt`, `yo
   in `session_checks.py` (no ROS imports, `tests/test_session_checks.py`).
 - `src/cablebot_bringup/web/`: plain ES modules, no build step, roslib 1.4.1 vendored.
   `js/panel.js` (Group/Panel: collapse, maximise, visibility callbacks), `js/ros.js` (reconnect,
-  promise service calls), `js/session.js` (session state, typed RUN gate), one file per panel in
+  promise service calls), `js/session.js` (session state, robot-program check), one file per panel in
   `js/panels/`, layout in `js/main.js`. Layout (user's design, 2026-11-24): header = Sim|Real, velocity,
   Start/Stop, STOP ALL; one screen below (must fit 1080x720) = workspace map background, cameras stacked on the
   left, Mission control top right; everything else (Detections, Wrist force, Gripper commands, FSR,
@@ -86,7 +87,10 @@ staging's 8413f7a (YOLO model `cablebot_perception/models/cablebot_yolo.pt`, `yo
   (`/dashboard/tcp_pose`, started by `web.launch.py`). Page sessions run `launch_rviz:=false` unless
   `web.launch.py rviz_view:=true` (then the old Xvfb/noVNC RViz view). **Next feature the user wants:**
   click a cable and a port on the map to choose which goes where; not started (objects are drawn as
-  hit-testable items so selection can be added).
+  hit-testable items so selection can be added). **Done 2026-11-25:** click cable → port → Confirm
+  (`/mission/select`, `SelectTarget.srv`), closed ports with red crosses, conflicts stop and ask to
+  choose again (`cablebot_mission/targets.py`, `tests/test_targets.py`); not yet run against the real
+  mission (only the fake bridge).
 - Camera panels: topic picked per panel (remembered per browser). `/yolo/debug_image` (Camera A
   default) needs the real YOLO node, so it is blank in the default sim; `/depth/debug_image` (Camera B
   default) is the `cable_pose_estimator` overlay; `/camera/camera/color/image_raw` is the plain D435.
@@ -139,8 +143,8 @@ Hand on the e-stop, pendant speed slider low; real mode defaults to velocity sca
 
 1. Debugging → Session details → Run real-robot checks; every check must pass (fix the config or
    devices, never the checks).
-2. Header → Real → Start. Expect the typed RUN prompt before HOME and again after `scan_workspace`
-   (showing the detected cable and box); the page refuses if the robot program is not running.
+2. Header → Real → Start, then Next stage / Run to end (no typed confirmations); the page refuses if
+   the robot program is not running.
 3. Watch Camera A (`/yolo/debug_image`) and B (`/depth/debug_image`) against the real scene, the
    wrist force panel (real values at rest about -1 N), and STOP ALL / Stop behaviour.
 

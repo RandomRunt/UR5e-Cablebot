@@ -3,7 +3,7 @@
 /launcher/start (StartSession): mode sim = `cablebot.sh sim-mission`; mode real = the
 same launch real-run uses (config/local/bringup.yaml, execution enabled, velocity 0.1
 by default), only after every real-run pre-flight check passes. Starting does not move
-the arm; the dashboard asks for a typed RUN before HOME and again after the scan.
+the arm; it moves only when a mission stage is run from the page.
 /launcher/stop: /motion/stop and /mission/stop, then Ctrl-C to the session (kill after
 stop_timeout). /launcher/check_real runs the checks only. /launcher/status (JSON, 1 Hz).
 One session at a time; refused while a mission started elsewhere is running.

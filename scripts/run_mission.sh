@@ -3,13 +3,12 @@
 #   sim  : fake UR5e + rendered D435, runs straight through. RViz stays open until Ctrl-C.
 #   real : the UR5e from config/local/bringup.yaml. Refuses unless the operator's measurement
 #          settings are true and the devices are present; 5 s countdown, then the whole
-#          mission. --confirm asks for RUN before home and after the scan instead.
+#          mission (no typed confirmations).
 # --exit stops everything when the mission ends. Ctrl-C stops the motion first.
 set -u
 mode="$1"; shift
 root="${CABLEBOT_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 exit_after=false
-confirm=false
 config_given=false
 config="$root/config/local/bringup.yaml"
 args=()
@@ -17,7 +16,6 @@ extra=" "
 for arg in "$@"; do
   case "$arg" in
     --exit) exit_after=true ;;
-    --confirm) confirm=true ;;
     bringup_config:=*) config="${arg#bringup_config:=}"; config_given=true ;;
     *) args+=("$arg"); extra+="$arg " ;;
   esac
@@ -106,29 +104,6 @@ home_plans() {
 program_running() {
   timeout 15 ros2 topic echo --once /io_and_status_controller/robot_program_running | grep -q 'data: true'
 }
-ask_run() {
-  local answer
-  echo
-  echo "$1"
-  # Read the keyboard, after discarding anything typed while waiting (an Enter pressed
-  # earlier would otherwise answer this prompt).
-  while read -r -t 0.2 -n 10000 _ </dev/tty; do :; done
-  read -r -p "Hand on the e-stop. Type RUN to continue, anything else stops: " answer </dev/tty
-  answer="$(tr -d '[:space:]' <<<"$answer")"
-  [ "$answer" = RUN ] || fail "not confirmed (got '${answer}'); nothing further was commanded"
-}
-step() {  # one mission stage through /mission/next
-  local reply
-  reply="$(timeout 300 ros2 service call /mission/next std_srvs/srv/Trigger '{}')"
-  echo "  stage: $1"
-  grep -q 'success=True' <<<"$reply" || fail "$1: $(sed -n "s/.*message='\(.*\)').*/\1/p" <<<"$reply")"
-}
-show_position() {  # label, topic, pose field
-  timeout 10 ros2 topic echo --once "$2" 2>/dev/null | sed -n "/^$3:/,/orientation:/p" |
-    sed -n "s/^ *\([xyz]\): \(.*\)/\1=\2/p" | head -3 | tr '\n' ' ' | sed "s/^/  $1: /"
-  echo
-}
-
 wait_until 'the robot and collision scene' 120 home_plans
 if [ "$mode" = real ]; then
   if ! given robot_mode:=fake && ! program_running >/dev/null 2>&1; then
@@ -142,21 +117,10 @@ if [ "$mode" = real ]; then
     timeout 15 ros2 service call /io_and_status_controller/resend_robot_program std_srvs/srv/Trigger '{}' >/dev/null 2>&1
   fi
   given robot_mode:=fake || wait_until 'the robot program (if stuck: scripts/cablebot.sh robot-on, then robot-program)' 60 program_running
-  if "$confirm"; then
-    ask_run "The UR5e will move to HOME at velocity scale $speed. Speed slider low, area clear."
-    step home
-    sleep 2
-    step scan_workspace
-    echo "Detected in base_link (metres):"
-    show_position 'cable grasp' /cable_pose grasp_pose
-    show_position 'port box' /port_box_pose pose
-    ask_run "Check these against the real cable and box, and in RViz. Next: the full pick and insertion, no more stops."
-  else
-    echo
-    echo "The UR5e runs the WHOLE mission at velocity scale $speed. Hand on the e-stop; Ctrl-C stops it."
-    for n in 5 4 3 2 1; do printf '\rStarting in %s s... ' "$n"; sleep 1; done
-    echo
-  fi
+  echo
+  echo "The UR5e runs the WHOLE mission at velocity scale $speed. Hand on the e-stop; Ctrl-C stops it."
+  for n in 5 4 3 2 1; do printf '\rStarting in %s s... ' "$n"; sleep 1; done
+  echo
 else
   wait_until 'the rendered D435 and perception' 60 timeout 15 ros2 topic echo --once /port_box_pose
   wait_until 'the mission' 30 timeout 15 ros2 action info /execute_task

@@ -144,7 +144,8 @@ the force sensor. First real trial: no cable, low speed slider, hand on the e-st
 - The `cable_pose_estimator` 5 s line counts cables with direction, fallback directions and
   geometric cables used.
 - `real-run` now runs without prompts: it powers on the robot and sends the program if needed,
-  counts down 5 s and runs the whole mission. `--confirm` restores the two RUN prompts.
+  counts down 5 s and runs the whole mission. There are no typed RUN prompts any more (removed
+  2026-11-25 at the user's request, here and in the dashboard).
 - YOLO and mission `min_confidence` 0.3 (was 0.5).
 
 ### Force-verified insertion and port search
@@ -209,9 +210,8 @@ One command for the real robot: `scripts/cablebot.sh web-real [bringup_config:=P
 `log/web_*.log`), points the dashboard at the real config (default
 `config/local/bringup_motion_test.yaml`, else `config/local/bringup.yaml`), runs the real-robot
 checks, starts the real session, powers on the UR5e and sends the robot program (pendant in Remote
-Control), then opens http://localhost:8000. The arm moves only from the page's Mission control,
-which asks for a typed RUN before HOME and after the scan. Ctrl-C stops the session and the web
-stack. Never run on the robot or with the dashboard packages installed (2026-11-25).
+Control), then opens http://localhost:8000. The arm moves only from the page's Mission control
+(Next stage / Run to end). Ctrl-C stops the session and the web stack. Never run on the robot or with the dashboard packages installed (2026-11-25).
 
 ```bash
 sudo apt install ros-humble-rosbridge-suite ros-humble-web-video-server   # once
@@ -232,11 +232,11 @@ Start launches the session through `launch_manager`: `cablebot.sh sim-mission`, 
 `pickup` launch as `real-run` with `config/local/bringup.yaml`, execution enabled, velocity scale
 0.1 by default, and no RViz (`launch_rviz:=false`; the map replaces it). Real starts only when every `real-run`
 check passes (Session details shows them). Starting never moves the arm; unless a page-started
-simulation is running, Next stage / Run to end ask for a typed `RUN` before `home` and again
-after the scan (showing the detected cable and box), as `real-run` does. Stop calls
+simulation is running, Next stage / Run to end refuse while the UR reports its robot program is
+not running (no typed confirmations). Stop calls
 `/motion/stop` and `/mission/stop`, then Ctrl-C to the session; stopping `web` also stops it. A
 launch started from a terminal still works (its RViz opens on the desktop as usual); the page
-then treats it as real for the RUN confirmations and refuses Start while it runs. Run to end
+then treats it as real for that check and refuses Start while it runs. Run to end
 steps `/mission/next` (with its retries); Mission Reset also rearms motion after a stop. The
 motion execution gates are unchanged. Everything listens on 127.0.0.1 only.
 
@@ -251,6 +251,21 @@ motion execution gates are unchanged. Everything listens on 127.0.0.1 only.
   Hover for coordinates, scroll to zoom, drag to pan, double-click or Fit to reset. Not drawn: the
   arm links and planned trajectories. Markers in frames other than base_link/world are skipped
   (counted in the map legend).
+- Choosing the pair: click a cable, then a port of the same type, then Confirm (map bar above the
+  legend) -> `/mission/select`. The scan then takes the detected cable nearest that point and
+  `observe_ports` the port nearest the chosen one; the choice lasts one cycle (cleared at
+  `return_home`); Clear drops it. Without a choice the mission picks as before (nearest cable, an
+  open port of its type). Choices are refused for mismatched types, closed ports and plugged-in cables.
+- Re-checks: if the scan sees the chosen cable as another type, the close-up disagrees with the
+  scan, or the chosen port is now another type or closed, the stage stops (no retries, not a
+  failure) and the map asks to choose again; after Confirm the mission continues from `home` (cable
+  not gripped) or `observe_ports` (cable held). No disagreement, no stop. Topic `/mission/targets`
+  (JSON: selection, closed ports, conflict); `/task_status` has `choice` while waiting.
+- Closed ports (red cross): released into by the mission, or seen with a same-type cable head within
+  `closed_port_distance` (1 cm; paused while the gripper holds a plug, so the carried plug over its
+  target does not count). The mission never inserts into or picks a cable from a closed port. Mission
+  Reset opens them all again. The geometric detector ignores the box area, so the vision rule needs
+  YOLO perception.
 - `rviz_view:=true` brings back the old RViz view: Xvfb `:99` + x11vnc + noVNC, page sessions start
   RViz there (lighter `cablebot_dashboard.rviz`), and the map legend's RViz button opens it.
 - Ports: page 8000, rosbridge 9090, camera streams 8080, noVNC 6080 (launch arguments `port`,
@@ -271,9 +286,8 @@ scripts/cablebot.sh robot-on     # if the arm is not powered and running
 scripts/cablebot.sh real-run     # velocity_scale 0.1 unless you pass another value
 ```
 
-`real-run` refuses if any of those is missing and waits for the robot program. Type `RUN` to go home, check
-the printed cable and box positions against reality and RViz, then type `RUN` again: the rest runs without
-stopping. Ctrl-C sends `/motion/stop` first; the e-stop is still your real stop. For the first runs, step
+`real-run` refuses if any of those is missing and waits for the robot program, counts down 5 s, then
+runs the whole mission without stopping. Ctrl-C sends `/motion/stop` first; the e-stop is still your real stop. For the first runs, step
 instead, so you can inspect each stage:
 
 ```bash
