@@ -63,10 +63,11 @@ class Targets:
         return self.is_closed(xy)
 
     def select(self, cable_xy, cable_type, port_xy, port_type):
-        if cable_type not in TYPES or port_type not in TYPES:
-            raise ValueError('Unknown cable or port type')
-        if cable_type != port_type:
-            raise ValueError(f'A {cable_type} cable does not fit a {port_type} port')
+        # The cable may have no recognised connector head (any other label, e.g. 'unknown').
+        if port_type not in TYPES:
+            raise ValueError('Unknown port type')
+        # The labels may disagree: a manual choice is taken as correct whatever the vision
+        # calls the cable and the port.
         if self.is_closed(port_xy):
             raise ValueError('That port is already closed')
         if self.too_close(port_xy):

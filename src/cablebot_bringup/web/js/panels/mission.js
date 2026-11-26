@@ -22,7 +22,8 @@ export function missionPanel(ros, session) {
   };
 
   const next = async () => {
-    session.checkRealRobot();
+    if (session.beforeStage) await session.beforeStage();
+    await session.checkRealRobot((text) => note(text));
     const reply = await ros.call('/mission/next', 'std_srvs/srv/Trigger', {});
     note(reply.message, reply.success ? 'ok' : 'bad');
     if (!reply.success) throw new Error(reply.message);
@@ -72,6 +73,12 @@ export function missionPanel(ros, session) {
     return trigger('/mission/reset', 30000);
   }));
   resetButton.title = 'Manual reset: forgets the filled ports and the choice (workspace reset by hand)';
+  const homeButton = button('Home', () => run(homeButton, output, async () => {
+    await session.checkRealRobot((text) => note(text));
+    return trigger('/mission/home', 240000);
+  }));
+  homeButton.title = 'Open the gripper and move to home now, outside the stages. A cable in progress is '
+    + 'abandoned: the next run starts again from the scan. Press Stop first if a stage is running.';
   const stopButton = button('Stop', () => run(stopButton, output, async () => {
     running = false;
     const reply = await ros.trigger('/mission/stop');
@@ -81,7 +88,7 @@ export function missionPanel(ros, session) {
 
   panel.body.append(
     el('div', { class: 'row' }, nextButton, oneButton, allButton),
-    el('div', { class: 'row' }, continueButton, resetButton, stopButton),
+    el('div', { class: 'row' }, homeButton, continueButton, resetButton, stopButton),
     flags, stages, output.element,
     el('details', { class: 'history' }, el('summary', {}, 'Stage results'), log));
 

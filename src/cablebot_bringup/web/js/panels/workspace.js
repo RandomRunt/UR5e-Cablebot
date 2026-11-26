@@ -73,7 +73,7 @@ const rgba = (c, alpha = 1) => `rgba(${Math.round(c.r * 255)},${Math.round(c.g *
 const lifetimeSeconds = (d) => (d ? d.sec + d.nanosec * 1e-9 : 0);
 
 // --- view -----------------------------------------------------------------------------
-export function workspaceView(ros, container, { avoid = [] } = {}) {
+export function workspaceView(ros, container, { avoid = [], session = null } = {}) {
   const canvas = el('canvas', { class: 'workspace' });
   const tip = el('div', { class: 'map-tip', hidden: '' });
   const counts = el('span', {});
@@ -88,8 +88,19 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
   container.append(canvas, tip, choice, legend);
 
   const markers = new Map();  // "topic|ns|id" -> { m, expires }
-  const ports = new Map();    // port_id -> { msg, expires }
-  const cables = new Map();   // connector_id -> { msg, expires } (clickable)
+  // Keyed by where the object is, not by the detector's id: YOLO numbers its detections per
+  // frame, so an id moves to another port whenever one detection drops out.
+  const ports = new Map();    // place key -> { msg, expires }
+  const cables = new Map();   // place key -> { msg, expires } (clickable)
+  let placeCount = 0;
+  const placeKey = (map, position, radius) => {
+    let best = null, bestDistance = radius;
+    for (const [key, entry] of map) {
+      const d = Math.hypot(entry.at.x - position.x, entry.at.y - position.y);
+      if (d <= bestDistance) { best = key; bestDistance = d; }
+    }
+    return best !== null ? best : `place${placeCount += 1}`;
+  };
   let targets = { selection: null, closed: [], conflict: null };  // from the mission
   let pick = { cable: null, port: null };  // this page's choice, not yet confirmed
   let clickables = [];        // [{ sx, sy, kind, item }] rebuilt each draw
@@ -159,9 +170,11 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
   // Ports at their true opening size (the RViz port arrows point straight down, so from above
   // they would only be a dot). Labels with the confidence still come from /cablebot/markers.
   ros.subscribe('/cable_pose', 'cablebot_interfaces/msg/ConnectorDetection', (msg) => {
-    if (!MAP_FRAMES.has(msg.header.frame_id) || !PORT_OPENINGS[msg.connector_type]) return;
+    // Any cable can be chosen, also one whose connector head was not recognised (type unknown).
+    if (!MAP_FRAMES.has(msg.header.frame_id)) return;
     const now = performance.now() / 1000;
-    cables.set(msg.connector_id, { msg, seen: now, held: true, expires: now + DETECTION_HOLD_S });
+    const at = msg.grasp_pose.position;
+    cables.set(placeKey(cables, at, 0.03), { msg, at, seen: now, held: true, expires: now + DETECTION_HOLD_S });
     redraw();
   }, { queueLength: 10 });
   ros.subscribe('/mission/targets', 'std_msgs/msg/String', (msg) => {
@@ -172,7 +185,8 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
   ros.subscribe('/port_pose', 'cablebot_interfaces/msg/PortDetection', (msg) => {
     if (!MAP_FRAMES.has(msg.header.frame_id) || !PORT_OPENINGS[msg.connector_type]) return;
     const now = performance.now() / 1000;
-    ports.set(msg.port_id || msg.connector_type, { msg, seen: now, held: true, expires: now + DETECTION_HOLD_S });
+    const at = msg.pose.position;
+    ports.set(placeKey(ports, at, 0.012), { msg, at, seen: now, held: true, expires: now + DETECTION_HOLD_S });
     redraw();
   }, { queueLength: 10 });
 
@@ -252,9 +266,22 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
     for (const entry of markers.values()) faded(entry, () => drawMarker(ctx, entry.m));
     clickables = [];
     for (const entry of ports.values()) faded(entry, () => drawPort(ctx, entry.msg));
-    for (const { msg } of cables.values()) {
+    for (const entry of cables.values()) {
+      const msg = entry.msg;
       const [sx, sy] = toScreen(msg.grasp_pose.position);
       clickables.push({ sx, sy, kind: 'cable', item: msg });
+      // A ring on every cable that can be chosen (the detection markers share one id, so they
+      // show only one cable at a time). Dashed grey: no connector head recognised.
+      const known = !!PORT_COLOURS[msg.connector_type];
+      faded(entry, () => {
+        ctx.strokeStyle = known ? PORT_COLOURS[msg.connector_type] : '#555555';
+        ctx.lineWidth = 2;
+        ctx.setLineDash(known ? [] : [4, 3]);
+        ctx.beginPath(); ctx.arc(sx, sy, 9, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      });
+      hits.push({ sx, sy, lines: [known ? `${msg.connector_type} cable` : 'cable, no connector head recognised',
+        'click to choose it, then a port', `x ${fmt(msg.grasp_pose.position.x)}  y ${fmt(msg.grasp_pose.position.y)} m`] });
     }
     drawChoice(ctx);
     if (target) drawTarget(ctx, target);
@@ -404,8 +431,8 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
     ctx.stroke();
     const [sx, sy] = toScreen(msg.pose.position);
     const crowded = tooClose(msg.pose.position);
-    const blocked = crowded || isClosed(msg.pose.position) || (pick.cable && pick.cable.type !== msg.connector_type);
-    if (blocked) {   // cannot take the picked cable (wrong type), closed, or next to a filled port
+    const blocked = crowded || isClosed(msg.pose.position);
+    if (blocked) {   // closed, or next to a filled port (any port type may be chosen: a manual pair wins over the labels)
       const r = Math.max(8, 0.012 * view.s);
       ctx.fillStyle = '#d9c4a3b0';
       ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI * 2); ctx.fill();
@@ -417,7 +444,7 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
     }
     clickables.push({ sx, sy, kind: 'port', item: msg });
     const p = msg.pose.position;
-    hits.push({ sx, sy, lines: [`port ${msg.port_id} (${msg.connector_type})`, `confidence ${Math.round(100 * msg.confidence)}%`,
+    hits.push({ sx, sy, lines: [`${msg.connector_type} port`, `confidence ${Math.round(100 * msg.confidence)}%`,
       `x ${fmt(p.x)}  y ${fmt(p.y)}  z ${fmt(p.z)} m`,
       ...(crowded ? [`too close to a filled port (< ${Math.round(1000 * targets.clearance)} mm)`] : [])] });
   }
@@ -440,6 +467,7 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
       ctx.moveTo(sx + r, sy - r); ctx.lineTo(sx - r, sy + r); ctx.stroke();
       ctx.lineCap = 'butt';
       hits.push({ sx, sy, lines: [`closed ${c.type} port`, c.source === 'inserted' ? 'plug inserted by the mission'
+        : c.source === 'box used' ? 'this box takes one plug only (Reset all reopens it)'
         : 'cable head seen on it', `x ${fmt(c.x)}  y ${fmt(c.y)} m`] });
     }
     const draw = (cable, port, dashed) => {
@@ -494,7 +522,7 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
       const p = m.grasp_pose.position;
       if (isClosed(p)) notice = 'that cable is plugged into a closed port';
       else {
-        pick = { cable: { x: p.x, y: p.y, type: m.connector_type, id: m.connector_id }, port: null };
+        pick = { cable: { x: p.x, y: p.y, type: m.connector_type }, port: null };   // by position, never by id
       }
     } else {
       const m = best.item;
@@ -502,14 +530,17 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
       if (!pick.cable) notice = 'click a cable first';
       else if (isClosed(p)) notice = 'that port is closed';
       else if (tooClose(p)) notice = 'that port is too close to a filled port';
-      else if (m.connector_type !== pick.cable.type) notice = `a ${pick.cable.type} cable does not fit a ${m.connector_type} port`;
-      else pick = { ...pick, port: { x: p.x, y: p.y, type: m.connector_type, id: m.port_id } };
+      else {
+        pick = { ...pick, port: { x: p.x, y: p.y, type: m.connector_type } };
+        if (m.connector_type !== pick.cable.type) notice = `labels differ (${pick.cable.type} cable, ${m.connector_type} port): your choice is used as it is`;
+      }
     }
     updateChoice();
     redraw();
   }
 
-  confirmChoice.addEventListener('click', async () => {
+  // Sends the picked pair to the mission. Returns true when it was accepted.
+  const sendChoice = async () => {
     const c = pick.cable, p = pick.port;
     confirmChoice.disabled = true;
     try {
@@ -517,13 +548,27 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
         cable_x: c.x, cable_y: c.y, cable_type: c.type, port_x: p.x, port_y: p.y, port_type: p.type, clear: false }, 10000);
       notice = reply.message;
       if (reply.success) pick = { cable: null, port: null };
+      return !!reply.success;
     } catch (error) {
       notice = error.message;
+      return false;
     } finally {
       confirmChoice.disabled = false;
       updateChoice(); redraw();
     }
-  });
+  };
+  confirmChoice.addEventListener('click', sendChoice);
+  // A pair picked on the map but not confirmed must not be dropped silently when a mission
+  // button is pressed: confirm it first, and do not start if it is refused or half made.
+  if (session) {
+    session.beforeStage = async () => {
+      if (pick.cable && pick.port) {
+        if (!(await sendChoice())) throw new Error(`The picked cable and port were not accepted: ${notice}. Clear the pick or choose again`);
+      } else if (pick.cable) {
+        throw new Error('A cable is picked on the map but no port: click a port, or Clear');
+      }
+    };
+  }
   clearChoice.addEventListener('click', async () => {
     const hadPick = pick.cable || pick.port;
     pick = { cable: null, port: null };

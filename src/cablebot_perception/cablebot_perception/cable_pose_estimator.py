@@ -364,10 +364,20 @@ class CablePoseEstimator(Node):
                 pose.position.x, pose.position.y, pose.position.z = float(cable['grasp'][0]), float(cable['grasp'][1]), float(cable['z'])
                 o = pose.orientation
                 o.x, o.y, o.z, o.w = yaw_quaternion(cable['yaw'])
-            fallback = (self.yolo and index == 0 and self.get_parameter('geometric_cable_fallback').value
-                        and self.now_s() - self.last_yolo_cable > float(self.get_parameter('yolo_max_age').value))
+            # YOLO mode: a cable whose plug YOLO has not reported lately (no connector head found)
+            # is still published from the geometry, so it can be chosen on the dashboard map.
+            # "Lately" = within 2 s anywhere along this cable's outline.
+            fallback = False
+            if self.yolo and self.get_parameter('geometric_cable_fallback').value:
+                window = max(2.0, float(self.get_parameter('yolo_max_age').value))
+                outline_xy = np.asarray(cable['outline'], dtype=float)[:, :2]
+                fallback = not any(
+                    self.now_s() - t <= window
+                    and float(np.min(np.linalg.norm(outline_xy - np.array(xy), axis=1))) <= 0.05
+                    for t, xy, kind in self.yolo_cable_types)
             if fallback:
-                # YOLO missed the plug: the type YOLO last gave near here (10 s), else the default.
+                # The type YOLO last gave near here (10 s), else 'unknown' (the mission only takes
+                # an unknown cable when the operator chose it together with a port).
                 recent = [kind for t, xy, kind in self.yolo_cable_types
                           if self.now_s() - t < 10.0 and math.dist(xy, cable['grasp']) < 0.05]
                 if recent:
