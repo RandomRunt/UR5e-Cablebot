@@ -131,7 +131,10 @@ class MissionController(Node):
         self.lock = threading.Lock()
         self.cancel = threading.Event()
         self.connectors = deque(maxlen=60)
-        self.boxes = deque(maxlen=30)
+        self.boxes = deque(maxlen=120)     # several port boxes may be in view at once
+        self.box_candidates = []           # boxes seen at the scan, nearest the base first
+        self.box_index = 0                 # the one in use (self.box)
+        self.extra_scene_boxes = []        # collision objects added for the boxes not in use
         self.ports = deque(maxlen=60)
         self.cable_scan = None
         self.box = None
@@ -311,9 +314,8 @@ class MissionController(Node):
             after = self.get_clock().now().nanoseconds
             try:
                 if box is None:
-                    box = self.observe_box(after)
-                    self.update_scene(box)
-                    self.box = box
+                    self.choose_box(self.observe_boxes(after))
+                    box = self.box
                 if cable is None and need_cable:
                     cable = self.observe_cable(after)
                 return cable
@@ -321,10 +323,63 @@ class MissionController(Node):
                 problem = str(ex)
         raise RuntimeError(problem or 'scan stopped')
 
-    def observe_box(self, after_ns=0):
-        msg, x, y = self.observe('port box', self.boxes, lambda m: (m.pose.position.x, m.pose.position.y), after_ns)
+    def observe_box(self, after_ns=0, near=None):
+        """One port box: the one at `near` (x, y), else the one nearest the robot base."""
+        msg, x, y = self.observe('port box', self.boxes, lambda m: (m.pose.position.x, m.pose.position.y), after_ns,
+                                 near=near)
         msg.pose.position.x, msg.pose.position.y = x, y
         return msg
+
+    def observe_boxes(self, after_ns=0):
+        """Every port box in view, nearest the robot base first (the shortest reach).
+
+        Detections within 5 cm of each other are one box; each box needs observation_samples
+        of them. Once one box qualifies, a box still collecting samples gets 1.5 s more."""
+        needed = max(1, int(self.param('observation_samples')))
+        end = time.monotonic() + self.param('observation_timeout')
+        settle = None
+        position = lambda m: (m.pose.position.x, m.pose.position.y)
+        while time.monotonic() < end and not self.cancel.is_set():
+            clusters = []
+            for m in [m for m in list(self.boxes) if self.fresh(m, after_ns)]:
+                for cluster in clusters:
+                    if math.dist(position(m), position(cluster[0])) <= 0.05:
+                        cluster.append(m)
+                        break
+                else:
+                    clusters.append([m])
+            good = [c for c in clusters if len(c) >= needed]
+            if good:
+                settle = settle or time.monotonic() + 1.5
+                if len(good) == len(clusters) or time.monotonic() > settle:
+                    boxes = []
+                    for cluster in good:
+                        msg = copy.deepcopy(cluster[-1])
+                        msg.pose.position.x = statistics.median(m.pose.position.x for m in cluster)
+                        msg.pose.position.y = statistics.median(m.pose.position.y for m in cluster)
+                        boxes.append(msg)
+                    return sorted(boxes, key=lambda b: math.hypot(*position(b)))
+            time.sleep(0.02)
+        raise RuntimeError('No fresh, confident port box observation')
+
+    def choose_box(self, boxes, index=0):
+        """Use boxes[index] for the insertion; every other box becomes an obstacle."""
+        self.box_candidates, self.box_index = list(boxes), index
+        self.box = self.box_candidates[index]
+        if len(boxes) > 1:
+            self.get_logger().info('%d port boxes in view; using box %d of them (nearest the base first): %s' % (
+                len(boxes), index + 1, ', '.join('(%.3f, %.3f)' % (b.pose.position.x, b.pose.position.y) for b in boxes)))
+        self.update_scene(self.box)
+
+    def on_box(self, msg):
+        """True when a detection lies on the top of the box in use."""
+        if self.box is None:
+            return True
+        b, q = self.box.pose.position, self.box.pose.orientation
+        yaw = 2*math.atan2(q.z, q.w)
+        dx, dy = msg.pose.position.x - b.x, msg.pose.position.y - b.y
+        along, across = dx*math.cos(yaw) + dy*math.sin(yaw), -dx*math.sin(yaw) + dy*math.cos(yaw)
+        return abs(along) <= self.box.length/2 + 0.03 and abs(across) <= self.box.width/2 + 0.03
 
     def as_base(self, header, point):
         """Point in the mission frame. Detections normally arrive in it already."""
@@ -336,7 +391,8 @@ class MissionController(Node):
         return (v[0] + tr.x, v[1] + tr.y, v[2] + tr.z)
 
     def update_scene(self, box):
-        """Move the port box collision objects to where the D435 sees the box."""
+        """Move the port box collision objects to where the D435 sees the box in use, and
+        add the other boxes in view as plain obstacles (port_box_2, ...)."""
         if not self.param('update_planning_scene') or not self.scene.service_is_ready():
             self.get_logger().warning('Planning scene not updated with the detected port box')
             return
@@ -352,6 +408,21 @@ class MissionController(Node):
             obj.primitives = [SolidPrimitive(type=SolidPrimitive.BOX, dimensions=[float(v) for v in size])]
             obj.primitive_poses = [make_pose((p.x, p.y, centre_z), q)]
             scene.world.collision_objects.append(obj)
+        others = [b for k, b in enumerate(self.box_candidates) if k != self.box_index]
+        names = ['port_box_%d' % (k + 2) for k in range(len(others))]
+        for name, other in zip(names, others):
+            op, oo = other.pose.position, other.pose.orientation
+            obj = CollisionObject(id=name, operation=CollisionObject.ADD)
+            obj.header.frame_id = self.param('frame')
+            # 2 cm wider and longer than measured: seen from the side, a box reads a little small.
+            obj.primitives = [SolidPrimitive(type=SolidPrimitive.BOX, dimensions=[
+                float(other.length) + 0.02, float(other.width) + 0.02, float(op.z)])]
+            obj.primitive_poses = [make_pose((op.x, op.y, op.z/2), q_normalise((oo.x, oo.y, oo.z, oo.w)))]
+            scene.world.collision_objects.append(obj)
+        for name in self.extra_scene_boxes:
+            if name not in names:
+                scene.world.collision_objects.append(CollisionObject(id=name, operation=CollisionObject.REMOVE))
+        self.extra_scene_boxes = names
         result = self.wait(self.scene.call_async(ApplyPlanningScene.Request(scene=scene)), self.param('operation_timeout'))
         if not result.success:
             raise RuntimeError('MoveIt rejected the detected port box')
@@ -390,7 +461,7 @@ class MissionController(Node):
     def detected_port(self, after_ns):
         msg, x, y = self.observe('%s port' % self.connector_type, self.ports,
                                  lambda m: (m.pose.position.x, m.pose.position.y), after_ns,
-                                 accept=lambda m: m.connector_type == self.connector_type)
+                                 accept=lambda m: m.connector_type == self.connector_type and self.on_box(m))
         o = msg.pose.orientation
         return (x, y, msg.pose.position.z), q_normalise((o.x, o.y, o.z, o.w))
 
@@ -984,7 +1055,11 @@ class MissionController(Node):
             if self.param('port_source') == 'urdf':
                 self.port = self.urdf_port()
             else:
-                self.box = self.observe_box(self.depth_after_ns)
+                # Close-up of the box in use (another box may be in view too).
+                near = (self.box.pose.position.x, self.box.pose.position.y) if self.box is not None else None
+                self.box = self.observe_box(self.depth_after_ns, near=near)
+                if self.box_index < len(self.box_candidates):
+                    self.box_candidates[self.box_index] = self.box
                 self.update_scene(self.box)
                 self.port = self.detected_port(self.depth_after_ns)
             dx, dy = (float(v) for v in self.param('port_offset'))
@@ -1121,6 +1196,9 @@ class MissionController(Node):
     def rescan_box(self, stage, reason, report=None):
         """Plug in hand, the way to the port is blocked: go home, look at the box again (it may
         have been moved to give clearance), update the scene and restart at move_fixture."""
+        switched = self.switch_box(stage, reason, report)
+        if switched:
+            return switched
         done = getattr(self, 'rescans_done', 0)
         limit = max(0, int(self.param('box_rescans')))
         if done >= limit:
@@ -1134,7 +1212,8 @@ class MissionController(Node):
         self.recover_robot(stage, reason)
         if self.rearm.service_is_ready():
             self.call(self.rearm, Trigger.Request())
-        old = self.box.pose.position if self.box is not None else None
+        before = [(b.pose.position.x, b.pose.position.y) for b in self.box_candidates] or (
+            [(self.box.pose.position.x, self.box.pose.position.y)] if self.box is not None else [])
         self.call(self.named, MoveToNamed.Request(name='home', execute=True))
         end = time.monotonic() + float(self.param('home_wait'))
         while time.monotonic() < end:
@@ -1143,13 +1222,31 @@ class MissionController(Node):
             time.sleep(0.1)
         self.scan_with_fallback(need_cable=False)
         new = self.box.pose.position
-        moved = math.hypot(new.x - old.x, new.y - old.y) if old is not None else float('nan')
+        # Against the nearest box seen before (several boxes may be in view).
+        moved = min((math.dist((new.x, new.y), xy) for xy in before), default=float('nan'))
         self.get_logger().info('Rescan: port box at (%.3f, %.3f), %.0f mm from where it was; approaching again'
                                % (new.x, new.y, 1000*moved))
         self.port = None
         self.sequence.index = STEPS.index('move_fixture')
         self.publish_status()
         return f'{stage} blocked; box rescanned from home; next={self.sequence.next_step}'
+
+    def switch_box(self, stage, reason, report=None):
+        """Several port boxes in view and the one in use is blocked: use the next nearest one."""
+        if self.box_index + 1 >= len(self.box_candidates):
+            return None
+        text = f'{stage} blocked at port box {self.box_index + 1} ({reason}); trying port box {self.box_index + 2}'
+        self.get_logger().warn(text)
+        if report:
+            report(text)
+        self.recover_robot(stage, reason)
+        if self.rearm.service_is_ready():
+            self.call(self.rearm, Trigger.Request())
+        self.choose_box(self.box_candidates, self.box_index + 1)
+        self.port = None
+        self.sequence.index = STEPS.index('move_fixture')
+        self.publish_status()
+        return f'{stage} blocked; switched to port box {self.box_index + 1}; next={self.sequence.next_step}'
 
     def recover_robot(self, stage, reason):
         """Real UR5e between retries: if the robot program stopped, resend it, unless the robot
@@ -1222,6 +1319,7 @@ class MissionController(Node):
                 self.call(self.table_contact, SetBool.Request(data=False))
             self.sequence = Sequence()
             self.cable_scan = self.box = self.port = self.grasp = self.seated = self.connector_type = None
+            self.box_candidates, self.box_index = [], 0
             self.rescans_done = 0
             response.success = True
             response.message = 'Sequence reset; motion latch rearmed; robot/grip/payload state unchanged'

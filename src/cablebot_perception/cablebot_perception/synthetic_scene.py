@@ -1,4 +1,4 @@
-"""SIMULATED D435 images: table, one port box and cables rendered from a camera pose.
+"""SIMULATED D435 images: table, port box(es) and cables rendered from a camera pose.
 
 For simulation and tests only. It renders aligned colour and depth so the real
 perception code runs unchanged, but it says nothing about real sensor behaviour.
@@ -17,11 +17,14 @@ class SyntheticScene:
 
     def __init__(self, cables, box_center, box_yaw, box_size=(0.20, 0.08), box_top=0.12,
                  ports=(('usb_a', -0.05), ('rj45', 0.05)), bounds=(-0.6, 1.4, -0.6, 1.0), seed=0,
-                 labels=True):
+                 labels=True, extra_boxes=()):
         """cables: list of dicts with tip (x, y), yaw (plug-tip direction, rad), type and
         optional points (table polyline running from the plug backwards)."""
         self.cables = [dict(c) for c in cables]
         self.box_center, self.box_yaw, self.box_size, self.box_top = box_center, box_yaw, box_size, box_top
+        # Every box as (centre, yaw): the first is box_center/box_yaw; extra_boxes are more
+        # boxes of the same size and ports.
+        self.boxes = [(tuple(box_center), box_yaw)] + [(tuple(c), y) for c, y in extra_boxes]
         self.ports, self.bounds, self.labels = ports, bounds, labels
         self.rng = np.random.default_rng(seed)
         self.render_table()
@@ -73,20 +76,27 @@ class SyntheticScene:
         with np.errstate(divide='ignore', invalid='ignore'):
             t_table = -origin[2]/rays[..., 2]
         t_table[~(t_table > 0)] = np.inf
-        # Ray against the box (slabs in its own frame).
-        c, s = math.cos(self.box_yaw), math.sin(self.box_yaw)
-        ox, oy = self.box_local(origin[0], origin[1])
-        dx, dy = c*rays[..., 0] + s*rays[..., 1], -s*rays[..., 0] + c*rays[..., 1]
+        # Ray against each box (slabs in its own frame); the nearest hit wins.
         half = (self.box_size[0]/2, self.box_size[1]/2)
-        with np.errstate(divide='ignore', invalid='ignore'):
-            near = np.max(np.stack([np.minimum((-half[0] - ox)/dx, (half[0] - ox)/dx),
-                                    np.minimum((-half[1] - oy)/dy, (half[1] - oy)/dy),
-                                    np.minimum((self.box_top - origin[2])/rays[..., 2], -origin[2]/rays[..., 2])]), axis=0)
-            far = np.min(np.stack([np.maximum((-half[0] - ox)/dx, (half[0] - ox)/dx),
-                                   np.maximum((-half[1] - oy)/dy, (half[1] - oy)/dy),
-                                   np.maximum((self.box_top - origin[2])/rays[..., 2], -origin[2]/rays[..., 2])]), axis=0)
-        on_box = (far >= near) & (near > 0) & np.isfinite(near)
-        t = np.where(on_box, near, t_table)
+        t = t_table.copy()
+        on_box = np.zeros((h, w), bool)
+        owner = np.zeros((h, w), np.int32)
+        for number, (center, yaw) in enumerate(self.boxes):
+            c, s = math.cos(yaw), math.sin(yaw)
+            ox = c*(origin[0] - center[0]) + s*(origin[1] - center[1])
+            oy = -s*(origin[0] - center[0]) + c*(origin[1] - center[1])
+            dx, dy = c*rays[..., 0] + s*rays[..., 1], -s*rays[..., 0] + c*rays[..., 1]
+            with np.errstate(divide='ignore', invalid='ignore'):
+                near = np.max(np.stack([np.minimum((-half[0] - ox)/dx, (half[0] - ox)/dx),
+                                        np.minimum((-half[1] - oy)/dy, (half[1] - oy)/dy),
+                                        np.minimum((self.box_top - origin[2])/rays[..., 2], -origin[2]/rays[..., 2])]), axis=0)
+                far = np.min(np.stack([np.maximum((-half[0] - ox)/dx, (half[0] - ox)/dx),
+                                       np.maximum((-half[1] - oy)/dy, (half[1] - oy)/dy),
+                                       np.maximum((self.box_top - origin[2])/rays[..., 2], -origin[2]/rays[..., 2])]), axis=0)
+            hit_box = (far >= near) & (near > 0) & np.isfinite(near) & (near < t)
+            t = np.where(hit_box, near, t)
+            owner[hit_box] = number
+            on_box |= hit_box
         hit = origin + rays*t[..., None]
         # Table texture.
         x0, x1, y0, y1 = self.bounds
@@ -97,14 +107,17 @@ class SyntheticScene:
         top = on_box & (hit[..., 2] > self.box_top - 1e-3)
         image[on_box] = (150, 150, 150)
         image[top] = (210, 210, 205)
-        lx, ly = self.box_local(hit[..., 0], hit[..., 1])
         depth = t.copy()  # Rays have optical z = 1, so t is the depth.
         openings = {'usb_a': (0.0125, 0.0045), 'rj45': (0.0145, 0.0115)}
-        for kind, offset in self.ports:
-            long_side, short_side = openings[kind]
-            hole = top & (np.abs(lx - offset) < long_side/2) & (np.abs(ly) < short_side/2)
-            image[hole] = (15, 15, 15)
-            depth[hole] += 0.012
+        for number, (center, yaw) in enumerate(self.boxes):
+            c, s = math.cos(yaw), math.sin(yaw)
+            lx = c*(hit[..., 0] - center[0]) + s*(hit[..., 1] - center[1])
+            ly = -s*(hit[..., 0] - center[0]) + c*(hit[..., 1] - center[1])
+            for kind, offset in self.ports:
+                long_side, short_side = openings[kind]
+                hole = top & (owner == number) & (np.abs(lx - offset) < long_side/2) & (np.abs(ly) < short_side/2)
+                image[hole] = (15, 15, 15)
+                depth[hole] += 0.012
         depth = depth + self.rng.normal(0.0, depth_noise, depth.shape).astype(np.float32)
         depth[~np.isfinite(t)] = 0.0
         noise = self.rng.normal(0.0, 2.0, image.shape)

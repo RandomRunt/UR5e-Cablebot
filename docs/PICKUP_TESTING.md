@@ -130,6 +130,21 @@ descent (`/motion/table_contact`). It fails without gripping if there is no cont
 `Finger tips on the table at TCP z ... (+/-x mm from the model)`. In simulation `sim_d435` stands in for
 the force sensor. First real trial: no cable, low speed slider, hand on the e-stop.
 
+### Two (or more) port boxes in view
+
+Every box-sized block in the depth image is reported (`/port_box_pose`, one message per box). The
+mission uses the box nearest the robot base (the shortest reach), takes the port only from that box
+and adds every other box to the planning scene as an obstacle (`port_box_2`, ..., 2 cm larger than
+measured). If the approach to the box in use cannot be planned, it tries the next nearest box
+before the home-and-rescan of `box_rescans`. The log shows `2 port boxes in view; using box 1 ...`.
+
+- Each box must be completely inside the camera view at home and stand apart from the other:
+  boxes that touch read as one block of the wrong size and neither is detected. Leave a gap
+  of a few centimetres.
+- A box partly outside the image is not detected, so it is not an obstacle either.
+- Simulation: add `x,y,yaw` per extra box to `sim_scene`, e.g.
+  `sim_scene:=0.40,0.25,0,0.52,0.05,0,0.55,0.40,0`.
+
 ### Finding the cable (YOLO misses, wire out of view, scan fallback)
 
 - What the D435 sees from home (sim TF): the camera sits at about x 0.64, y 0.15, z 0.61 and sees

@@ -179,7 +179,7 @@ class CablePoseEstimator(Node):
         scene = detect_scene(image, values, (k[0], k[4], k[2], k[5]), rotation_matrix((r.x, r.y, r.z, r.w)),
                              np.array((t.x, t.y, t.z), np.float32), self.settings)
         if self.yolo and not self.get_parameter('depth_box').value:
-            scene['box'] = None  # box from the two YOLO ports only
+            scene['box'], scene['boxes'] = None, []  # box from the two YOLO ports only
         self.publish_scene(scene, rgb.header.stamp)
         self.publish_debug(image, scene, rgb.header)
 
@@ -224,13 +224,19 @@ class CablePoseEstimator(Node):
             return self.last_scene[1]
         return None
 
-    def current_box(self):
-        """The depth-detected box, or one estimated from the two port types seen together."""
+    def current_box(self, xy=None):
+        """The depth-detected box under a point (any of several boxes; None if the point is on
+        none), or without depth boxes one estimated from the two port types seen together."""
         scene = self.recent_scene()
-        if scene is not None and scene['box'] is not None:
-            box = scene['box']
-            return dict(center=tuple(box['center']), yaw=box['yaw'], top=box['top'], size=box['size'],
-                        confidence=box['confidence'])
+        if scene is not None and scene.get('boxes'):
+            for box in scene['boxes']:
+                if xy is not None:
+                    lx, ly = to_local(np.array((xy[0], xy[1])), box['center'], box['yaw'])
+                    if abs(lx) > box['size'][0]/2 + 0.03 or abs(ly) > box['size'][1]/2 + 0.03:
+                        continue
+                return dict(center=tuple(box['center']), yaw=box['yaw'], top=box['top'], size=box['size'],
+                            confidence=box['confidence'])
+            return None
         age = float(self.get_parameter('yolo_max_age').value)
         ports = [xyz for t, xyz in self.recent_ports.values() if self.now_s() - t <= age]
         if len(ports) < 2:
@@ -243,9 +249,9 @@ class CablePoseEstimator(Node):
         if msg.connector_type not in ('usb_a', 'rj45'):
             return
         self.recent_ports[msg.connector_type] = (self.now_s(), (float(xyz[0]), float(xyz[1]), float(xyz[2])))
-        box = self.current_box()
+        box = self.current_box((float(xyz[0]), float(xyz[1])))
         if box is None:
-            return
+            return   # no box, or the port is not on any detected box
         scene = self.recent_scene()
         if scene is None or scene['box'] is None:
             self.publish_box(box, msg.header.stamp)
@@ -322,7 +328,8 @@ class CablePoseEstimator(Node):
             axis = -axis
         return float(math.atan2(axis[1], axis[0])), float(cable['z'])
 
-    def publish_box(self, box, stamp):
+    def publish_box(self, box, stamp, index=0):
+        """index 0 = the box nearest the robot base; others get numbered TF frames."""
         msg = BoxDetection(confidence=float(box['confidence']))
         msg.header.stamp, msg.header.frame_id = stamp, self.frame
         msg.pose.position.x, msg.pose.position.y, msg.pose.position.z = *box['center'], box['top']
@@ -330,15 +337,15 @@ class CablePoseEstimator(Node):
         o.x, o.y, o.z, o.w = yaw_quaternion(box['yaw'])
         msg.length, msg.width = float(box['size'][0]), float(box['size'][1])
         self.box_pub.publish(msg)
-        self.publish_frame('detected_port_box', stamp, msg.pose)
+        self.publish_frame('detected_port_box' if index == 0 else 'detected_port_box_%d' % (index + 1),
+                           stamp, msg.pose)
         self.counts['box'] += 1
 
     def publish_scene(self, scene, stamp):
         self.last_scene = (self.now_s(), scene)
-        box = scene['box']
         markers = MarkerArray()
-        if box is not None:
-            self.publish_box(box, stamp)
+        for number, box in enumerate(scene.get('boxes') or ([scene['box']] if scene['box'] is not None else [])):
+            self.publish_box(box, stamp, number)
         for index, port in enumerate([] if self.yolo else scene['ports']):
             msg = PortDetection(port_id='%s_%d' % (port['type'], index), connector_type=port['type'],
                                 confidence=float(port['confidence']))
@@ -385,14 +392,13 @@ class CablePoseEstimator(Node):
             self.markers.publish(markers)
 
     def publish_debug(self, image, scene, header):
-        for key, colour in (('box', (0, 200, 0)),):
-            item = scene[key]
-            if item is not None:
-                image[item['mask']] = image[item['mask']]//2 + np.array(colour, np.uint8)//2
+        for item in scene.get('boxes') or ([scene['box']] if scene['box'] is not None else []):
+            image[item['mask']] = image[item['mask']]//2 + np.array((0, 200, 0), np.uint8)//2
         for cable in scene['cables']:
             image[cable['mask']] = (200, 0, 200)
         y = 20
-        lines = ['box %s' % ('%.0f%%' % (100*scene['box']['confidence']) if scene['box'] else 'not found'),
+        found = scene.get('boxes') or ([scene['box']] if scene['box'] is not None else [])
+        lines = ['box %s' % (', '.join('%.0f%%' % (100*b['confidence']) for b in found) or 'not found'),
                  'ports: ' + (', '.join(p['type'] for p in scene['ports']) or 'none'),
                  'cables: ' + (', '.join(c['type'] for c in scene['cables']) or 'none')]
         for line in lines:

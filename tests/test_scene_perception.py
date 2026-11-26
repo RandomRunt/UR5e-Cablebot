@@ -148,6 +148,22 @@ class ScenePerception(unittest.TestCase):
         blob = rng.normal(0.0, 0.01, (500, 2))
         self.assertIsNone(local_plug_direction(blob, np.zeros(2)))
 
+    def test_two_port_boxes_nearest_first(self):
+        # Two separate boxes in one view: both found, the one nearest the robot base first,
+        # ports reported for each, and a cable beside them still detected.
+        scene = SyntheticScene([dict(tip=(0.22, 0.20), yaw=0.0, type='usb_a')], (0.50, 0.30), 1.57,
+                               extra_boxes=[((0.40, 0.02), 0.3)])
+        found = view(scene, HOME_VIEW)
+        self.assertEqual(len(found['boxes']), 2)
+        near, far = found['boxes']
+        self.assertLess(np.hypot(*near['center']), np.hypot(*far['center']))
+        self.assertLess(np.hypot(near['center'][0] - 0.40, near['center'][1] - 0.02), 0.01)
+        self.assertLess(np.hypot(far['center'][0] - 0.50, far['center'][1] - 0.30), 0.01)
+        self.assertIs(found['box'], near)
+        self.assertEqual(len(found['cables']), 1)
+        close = view(scene, np.array([0.40, 0.02, 0.45], np.float32))
+        self.assertEqual(sorted(p['type'] for p in close['ports']), ['rj45', 'usb_a'])
+
 
 if __name__ == '__main__':
     unittest.main()
