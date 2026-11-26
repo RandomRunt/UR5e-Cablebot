@@ -28,17 +28,23 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger, SetBool
 from tf2_ros import Buffer, TransformListener
 from cablebot_interfaces.action import ExecuteTask
-from cablebot_interfaces.msg import BoxDetection, ConnectorDetection, PortDetection
-from cablebot_interfaces.srv import GripperControl, MoveToNamed, MoveToPose
+from cablebot_interfaces.msg import BoxDetection, ConnectorDetection, GripperTelemetry, PortDetection
+from cablebot_interfaces.srv import GripperControl, MoveToNamed, MoveToPose, SelectTarget
 from moveit_msgs.msg import CollisionObject, PlanningScene
 from moveit_msgs.srv import ApplyPlanningScene
 from shape_msgs.msg import SolidPrimitive
 from .geometry import make_pose, pick_tool_q, plug_tip_yaw, port_tcp_pose, q_multiply, q_normalise, q_rotate
 from .sequence import STEPS, Sequence
+from .targets import ChoiceConflict, NothingLeft, Targets, leftmost_key
 
 
 class InsertionCheckFailed(RuntimeError):
     """The force check found the plug not seated; the plug was lifted back out. Not retried."""
+
+class WrongPorts(RuntimeError):
+    """The close-up of the port box shows ports, but no open one of the cable's type: look
+    for the right port from home again instead of retrying the same view."""
+
 
 class MissionController(Node):
     def __init__(self):
@@ -76,6 +82,10 @@ class MissionController(Node):
                         start_home=True, repeat=False,
                         # A failed stage is tried again this many times before the mission fails.
                         stage_retries=3, retry_delay=1.0,
+                        # After the pick: when no collision-free way to the port can be planned
+                        # (the box is in the way or out of reach), do not retry the same plan:
+                        # go home, rescan the box and approach again, at most this many times.
+                        box_rescans=2,
                         # Scan fallback: if the box or cable is not seen from home, move the TCP by
                         # these offsets from home (m, base_link, flattened [dx, dy, dz, ...]; straight
                         # moves, gripper orientation kept) and look again. Empty = home only.
@@ -83,11 +93,17 @@ class MissionController(Node):
                         # Grip point moved this far toward the plug tip from the detected
                         # grasp point (real USB-A: gripped 5 mm behind, at the end of the head).
                         grasp_tip_shift=0.005,
+                        fsr_grip_check=False,    # read the gripper FSR after CLOSE and after the lift (configs: true)
+                        fsr_grip_threshold=0,    # raw ADC a held plug must reach; 0 = log the readings only
+                        fsr_settle=0.5,          # s after CLOSE before the reading is taken
                         home_wait=0.0,      # s at home, after the home move, before the scan (configs: 10)
                         port_frame_usb_a='port_usb_a', port_frame_rj45='port_rj45',
                         # Correction added to every detected/URDF port position (m, base_link
                         # x, y): measured gap from where the plug tip arrived to the opening.
                         port_offset=[0.0, 0.0],
+                        # m added to the port target away from the robot base, along whichever base
+                        # axis (x or y) the port is further out on (not radially).
+                        port_offset_outward=0.0,
                         # Insert from the robot side instead of the far side, per connector
                         # type, when the plug arrives the wrong way round (keying is not detected).
                         port_flip_usb_a=False, port_flip_rj45=False,
@@ -119,15 +135,31 @@ class MissionController(Node):
                         insertion_search_step=0.0015,   # m between sideways tries when the plug lands on the surface
                         insertion_search_radius=0.0045, # m: farthest sideways try from the target (0 = no search)
                         insertion_first_reach=0.010,    # m: first press goes this much past the expected seat
-                        insertion_entry_travel=0.006)   # m moved after the first resistance = went in (real surface: USB-A 0.8, RJ45 latch 4.2)
+                        insertion_entry_travel=0.006,   # m moved after the first resistance = went in (real surface: USB-A 0.8, RJ45 latch 4.2)
+                        # Dashboard choice and closed ports (targets.py). A port is closed once a plug
+                        # was released into it, or when a fresh same-type cable head is seen within
+                        # closed_port_distance of it; ports are told apart within port_match_distance.
+                        # closed_port_clearance: ports this close to a closed one are skipped (the
+                        # gripper body spans +/-60.5 mm along the port row, ~5 mm above the box top
+                        # when seated; + ~10 mm half plug boot + 5 mm margin; gripper.yaml model).
+                        closed_port_distance=0.01, port_match_distance=0.02, closed_port_clearance=0.075)
         for key, value in defaults.items():
             self.declare_parameter(key, value)
         self.group = ReentrantCallbackGroup()
         self.sequence = Sequence()
         self.lock = threading.Lock()
+        self.targets = Targets(float(self.param('closed_port_distance')), float(self.param('port_match_distance')),
+                               float(self.param('closed_port_clearance')))
+        self.targets_lock = threading.Lock()
+        self.conflict = None   # {stage, need, message} while waiting for the operator to choose again
+        self.port_detected = None   # chosen port before port_offset, for marking it closed
+        self.holding = False   # a plug is in the gripper (close_gripper .. release)
         self.cancel = threading.Event()
         self.connectors = deque(maxlen=60)
-        self.boxes = deque(maxlen=30)
+        self.boxes = deque(maxlen=120)     # several port boxes may be in view at once
+        self.box_candidates = []           # boxes seen at the scan, nearest the base first
+        self.box_index = 0                 # the one in use (self.box)
+        self.extra_scene_boxes = []        # collision objects added for the boxes not in use
         self.ports = deque(maxlen=60)
         self.cable_scan = None
         self.box = None
@@ -140,6 +172,10 @@ class MissionController(Node):
         self.create_subscription(ConnectorDetection, '/cable_pose', self.connectors.append, 20,
                                  callback_group=self.group)
         self.create_subscription(BoxDetection, '/port_box_pose', self.boxes.append, 10,
+                                 callback_group=self.group)
+        self.fsr = deque(maxlen=50)   # (monotonic time, raw ADC) of valid FSR telemetry
+        self.fsr_open = None          # reading with the jaws open, before the grip
+        self.create_subscription(GripperTelemetry, '/gripper/telemetry', self.on_fsr, 20,
                                  callback_group=self.group)
         self.create_subscription(PortDetection, '/port_pose', self.ports.append, 20,
                                  callback_group=self.group)
@@ -186,7 +222,12 @@ class MissionController(Node):
         self.listener = TransformListener(self.tf, self)
         self.create_service(Trigger, '/mission/next', self.next, callback_group=self.group)
         self.create_service(Trigger, '/mission/reset', self.reset, callback_group=self.group)
+        self.create_service(Trigger, '/mission/next_cable', self.next_cable, callback_group=self.group)
+        self.create_service(Trigger, '/mission/continue', self.resume, callback_group=self.group)
         self.create_service(Trigger, '/mission/stop', self.stop_mission, callback_group=self.group)
+        self.create_service(SelectTarget, '/mission/select', self.select_target, callback_group=self.group)
+        self.targets_pub = self.create_publisher(String, '/mission/targets', 10)
+        self.create_timer(0.5, self.update_targets, callback_group=self.group)
         self.server = ActionServer(self, ExecuteTask, '/execute_task', self.execute,
                                    goal_callback=self.goal, cancel_callback=self.cancel_goal,
                                    callback_group=self.group)
@@ -199,7 +240,78 @@ class MissionController(Node):
     def publish_status(self):
         self.status_pub.publish(String(data=json.dumps(dict(
             next=self.sequence.next_step, failed=self.sequence.failed,
-            busy=self.lock.locked(), stopped=self.cancel.is_set()))))
+            busy=self.lock.locked(), stopped=self.cancel.is_set(), choice=self.conflict,
+            cable=self.sequence.cycle + 1, inserted=self.inserted_count(), all_done=self.sequence.all_done))))
+
+    def inserted_count(self):
+        with self.targets_lock:
+            return sum(1 for c in self.targets.closed if c['source'] == 'inserted')
+
+    # --- dashboard choice and closed ports (targets.py) ---------------------------------
+    def publish_targets(self):
+        with self.targets_lock:
+            data = dict(self.targets.as_dict(), conflict=self.conflict)
+        self.targets_pub.publish(String(data=json.dumps(data)))
+
+    def update_targets(self):
+        """Vision rule for closed ports, then publish. Paused while a plug is held: the camera
+        then sees the carried plug over the target port before it is inserted."""
+        if not self.holding:
+            fresh = lambda source: [m for m in list(source) if self.fresh(m)]
+            cables = [(m.connector_type, (m.connector_pose.position.x, m.connector_pose.position.y))
+                      for m in fresh(self.connectors) if m.header.frame_id == self.param('frame')]
+            ports = [(m.connector_type, (m.pose.position.x, m.pose.position.y))
+                     for m in fresh(self.ports) if m.header.frame_id == self.param('frame')]
+            with self.targets_lock:
+                closed = self.targets.update_from_vision(cables, ports)
+            for port_type, (x, y) in closed:
+                self.get_logger().info('%s port at (%.3f, %.3f) closed: a %s cable head is on it'
+                                       % (port_type, x, y, port_type))
+        self.publish_targets()
+
+    def select_target(self, request, response):
+        with self.targets_lock:
+            if request.clear:
+                self.targets.clear_selection()
+                response.success, response.message = True, 'Choice cleared'
+            else:
+                index = self.sequence.index
+                if (self.conflict is None and STEPS.index('scan_workspace') < index < len(STEPS)):
+                    response.message = ('This cycle already has its cable; choose after it completes, '
+                                        'or reset the mission')
+                elif self.conflict and self.conflict['need'] == 'port' and request.port_type != self.connector_type:
+                    response.message = f'The gripper holds a {self.connector_type} cable: choose a {self.connector_type} port'
+                else:
+                    try:
+                        self.targets.select((request.cable_x, request.cable_y), request.cable_type,
+                                            (request.port_x, request.port_y), request.port_type)
+                    except ValueError as ex:
+                        response.message = str(ex)
+                    else:
+                        response.success = True
+                        response.message = 'Chosen: %s cable at (%.3f, %.3f) -> port at (%.3f, %.3f)' % (
+                            request.cable_type, request.cable_x, request.cable_y, request.port_x, request.port_y)
+                        if self.conflict:
+                            # Resume where the choice matters: back home for a new cable (not gripped
+                            # yet), or the port check for the held one.
+                            stage = 'home' if self.conflict['need'] == 'cable' else 'observe_ports'
+                            self.sequence.index = STEPS.index(stage)
+                            response.message += f'; mission continues from {stage}'
+                            self.conflict = None
+        if response.success:
+            self.get_logger().info(response.message)
+        self.publish_targets()
+        self.publish_status()
+        return response
+
+    def conflict_stop(self, stage, ex):
+        """Stop without failing: the operator chooses again on the map, then the mission resumes."""
+        with self.targets_lock:
+            self.targets.clear_selection()
+            self.conflict = dict(stage=stage, need=ex.need, message=str(ex))
+        self.get_logger().warn(f'{stage}: {ex}. Waiting for a new choice on the dashboard map')
+        self.publish_targets()
+        return f'Choose again on the map ({stage}): {ex}'
 
     def wait(self, future, timeout):
         end = time.monotonic() + timeout
@@ -232,11 +344,12 @@ class MissionController(Node):
         return (stamp > after_ns and 0 <= age <= self.param('max_observation_age')
                 and msg.confidence >= self.param('min_confidence'))
 
-    def observe(self, name, source, position_of, after_ns=0, near=None, accept=None):
+    def observe(self, name, source, position_of, after_ns=0, near=None, accept=None, key=None):
         """Average recent detections of one object. Returns (latest message, x, y).
 
-        `near` selects the object closest to a point, otherwise the one closest to the
-        robot base. Several frames must agree, so a one-frame false detection is ignored.
+        `near` selects the object closest to a point, `key` (of base x-y) the one it ranks
+        first, otherwise the one closest to the robot base. Several frames must agree, so a
+        one-frame false detection is ignored (the next-ranked object is then taken).
         """
         needed = max(1, int(self.param('observation_samples')))
         reference = near if near is not None else (0.0, 0.0)
@@ -244,16 +357,17 @@ class MissionController(Node):
         end = time.monotonic() + self.param('observation_timeout')
         while time.monotonic() < end and not self.cancel.is_set():
             messages = [m for m in list(source) if self.fresh(m, after_ns) and (accept is None or accept(m))]
-            if messages:
-                distance = lambda m: math.dist(position_of(m)[:2], reference)
-                best = min(messages, key=distance)
-                if near is None or distance(best) <= limit:
-                    target = position_of(best)[:2]
-                    group = [m for m in messages if math.dist(position_of(m)[:2], target) <= 0.02]
-                    if len(group) >= needed:
-                        xs = [position_of(m)[0] for m in group]
-                        ys = [position_of(m)[1] for m in group]
-                        return copy.deepcopy(group[-1]), statistics.median(xs), statistics.median(ys)
+            distance = lambda m: math.dist(position_of(m)[:2], reference)
+            rank = (lambda m: key(position_of(m)[:2])) if key else distance
+            for best in sorted(messages, key=rank):
+                if near is not None and distance(best) > limit:
+                    break
+                target = position_of(best)[:2]
+                group = [m for m in messages if math.dist(position_of(m)[:2], target) <= 0.02]
+                if len(group) >= needed:
+                    xs = [position_of(m)[0] for m in group]
+                    ys = [position_of(m)[1] for m in group]
+                    return copy.deepcopy(group[-1]), statistics.median(xs), statistics.median(ys)
             time.sleep(0.02)
         raise RuntimeError(f'No fresh, confident {name} observation')
 
@@ -261,9 +375,14 @@ class MissionController(Node):
         # Needed at the scan only: move_cable lines the gripper up with it, and a close-up
         # without direction keeps that orientation (the camera may not see the whole plug end).
         need = need_direction and self.param('require_cable_direction') and self.param('use_detected_yaw')
+        selection = self.targets.selection
+        if near is None and selection:
+            near = (selection['cable']['x'], selection['cable']['y'])   # the dashboard's choice
+        position = lambda m: self.as_base(m.header, m.grasp_pose.position)
+        # Never a cable whose head is on a closed port (it is plugged in).
+        accept = lambda m: (not need or m.orientation_resolved) and not self.targets.cable_blocked(position(m)[:2])
         try:
-            msg, x, y = self.observe('cable', self.connectors, lambda m: self.as_base(m.header, m.grasp_pose.position),
-                                     after_ns, near, accept=(lambda m: m.orientation_resolved) if need else None)
+            msg, x, y = self.observe('cable', self.connectors, position, after_ns, near, accept=accept)
         except RuntimeError:
             if need:
                 raise RuntimeError('No cable detection with the plug direction: the gripper is never '
@@ -275,7 +394,7 @@ class MissionController(Node):
             msg.grasp_pose.position.x, msg.grasp_pose.position.y = x, y
         return msg
 
-    def scan_with_fallback(self):
+    def scan_with_fallback(self, need_cable=True):
         """Box and cable from home; if either is missing, look again from the fallback poses.
 
         Keeps what was already found. The poses are offsets from the home TCP (or from where
@@ -307,20 +426,198 @@ class MissionController(Node):
             after = self.get_clock().now().nanoseconds
             try:
                 if box is None:
-                    box = self.observe_box(after)
-                    self.update_scene(box)
-                    self.box = box
-                if cable is None:
+                    self.choose_box(self.observe_boxes(after))
+                    box = self.box
+                if cable is None and need_cable:
                     cable = self.observe_cable(after)
                 return cable
             except RuntimeError as ex:
                 problem = str(ex)
         raise RuntimeError(problem or 'scan stopped')
 
-    def observe_box(self, after_ns=0):
-        msg, x, y = self.observe('port box', self.boxes, lambda m: (m.pose.position.x, m.pose.position.y), after_ns)
+    def scan_for_cable(self):
+        """scan_with_fallback, plus the end of a run of cables: from the second cable on, no
+        pickable cable means all are in; and no free port of the cable's type ends it before the
+        pick (only judged from ports the camera sees now: none seen = not known)."""
+        try:
+            msg = self.scan_with_fallback()
+        except RuntimeError as ex:
+            if self.sequence.cycle > 0 and ('No fresh, confident cable' in str(ex) or 'No cable detection' in str(ex)):
+                raise NothingLeft('no cable left to pick') from ex
+            raise
+        if self.targets.selection is None and self.param('port_source') != 'urdf':
+            position = lambda m: (m.pose.position.x, m.pose.position.y)
+            seen = [position(m) for m in list(self.ports) if self.fresh(m)
+                    and m.header.frame_id == self.param('frame') and m.connector_type == msg.connector_type]
+            with self.targets_lock:
+                if seen and not any(self.targets.available(p) for p in seen):
+                    raise NothingLeft(f'no free {msg.connector_type} port for the {msg.connector_type} cable')
+        return msg
+
+    def end_of_cables(self, reason):
+        """Nothing left: back home (the scan may have moved to a fallback pose) and finish."""
+        if self.param('start_home'):
+            self.call(self.named, MoveToNamed.Request(name='home', execute=True))
+        self.sequence.finish()
+        self.publish_status()
+        message = f'complete: all cables done ({reason}; {self.inserted_count()} inserted)'
+        self.get_logger().info(message)
+        return message
+
+    def observe_box(self, after_ns=0, near=None):
+        """One port box: the one at `near` (x, y), else the one nearest the robot base."""
+        msg, x, y = self.observe('port box', self.boxes, lambda m: (m.pose.position.x, m.pose.position.y), after_ns,
+                                 near=near)
         msg.pose.position.x, msg.pose.position.y = x, y
         return msg
+
+    def observe_boxes(self, after_ns=0):
+        """Every port box in view, nearest the robot base first (the shortest reach).
+
+        Detections within 5 cm of each other are one box; each box needs observation_samples
+        of them. Once one box qualifies, a box still collecting samples gets 1.5 s more."""
+        needed = max(1, int(self.param('observation_samples')))
+        end = time.monotonic() + self.param('observation_timeout')
+        settle = None
+        position = lambda m: (m.pose.position.x, m.pose.position.y)
+        while time.monotonic() < end and not self.cancel.is_set():
+            clusters = []
+            for m in [m for m in list(self.boxes) if self.fresh(m, after_ns)]:
+                for cluster in clusters:
+                    if math.dist(position(m), position(cluster[0])) <= 0.05:
+                        cluster.append(m)
+                        break
+                else:
+                    clusters.append([m])
+            good = [c for c in clusters if len(c) >= needed]
+            if good:
+                settle = settle or time.monotonic() + 1.5
+                if len(good) == len(clusters) or time.monotonic() > settle:
+                    boxes = []
+                    for cluster in good:
+                        msg = copy.deepcopy(cluster[-1])
+                        msg.pose.position.x = statistics.median(m.pose.position.x for m in cluster)
+                        msg.pose.position.y = statistics.median(m.pose.position.y for m in cluster)
+                        boxes.append(msg)
+                    return sorted(boxes, key=lambda b: math.hypot(*position(b)))
+            time.sleep(0.02)
+        raise RuntimeError('No fresh, confident port box observation')
+
+    def choose_box(self, boxes, index=0):
+        """Use boxes[index] for the insertion; every other box becomes an obstacle."""
+        self.box_candidates, self.box_index = list(boxes), index
+        self.box = self.box_candidates[index]
+        if len(boxes) > 1:
+            self.get_logger().info('%d port boxes in view; using box %d of them (nearest the base first): %s' % (
+                len(boxes), index + 1, ', '.join('(%.3f, %.3f)' % (b.pose.position.x, b.pose.position.y) for b in boxes)))
+        self.update_scene(self.box)
+
+    def on_box(self, msg, box=None):
+        """True when a detection (or an (x, y) point) lies on the top of `box` (default: the box in use)."""
+        box = box if box is not None else self.box
+        if box is None:
+            return True
+        b, q = box.pose.position, box.pose.orientation
+        yaw = 2*math.atan2(q.z, q.w)
+        x, y = (msg.pose.position.x, msg.pose.position.y) if hasattr(msg, 'pose') else msg
+        dx, dy = x - b.x, y - b.y
+        along, across = dx*math.cos(yaw) + dy*math.sin(yaw), -dx*math.sin(yaw) + dy*math.cos(yaw)
+        return abs(along) <= box.length/2 + 0.03 and abs(across) <= box.width/2 + 0.03
+
+    def port_type_at(self, xy, after_ns=0):
+        """The label most detections give the port at xy (within port_match_distance), or None.
+
+        YOLO now and then labels a port as the other type for a few frames; the port is what
+        most frames call it."""
+        radius = float(self.param('port_match_distance'))
+        votes = {}
+        for m in list(self.ports):
+            if (self.fresh(m, after_ns) and m.header.frame_id == self.param('frame')
+                    and math.dist((m.pose.position.x, m.pose.position.y), xy) <= radius):
+                votes[m.connector_type] = votes.get(m.connector_type, 0) + 1
+        return max(votes, key=votes.get) if votes else None
+
+    def remember_scan_ports(self, after_ns=0):
+        """Ports seen at the scan, as (x, y, majority type): used to pick the box for the cable."""
+        sites = []
+        for m in list(self.ports):
+            if not self.fresh(m, after_ns) or m.header.frame_id != self.param('frame'):
+                continue
+            xy = (m.pose.position.x, m.pose.position.y)
+            if any(math.dist(xy, site[:2]) <= float(self.param('port_match_distance')) for site in sites):
+                continue
+            kind = self.port_type_at(xy, after_ns)
+            if kind:
+                sites.append((xy[0], xy[1], kind))
+        self.scan_ports = sites
+
+    def box_rejected(self, box):
+        """True for a box whose close-up showed no open port for this cable."""
+        return any(math.dist((box.pose.position.x, box.pose.position.y), xy) <= 0.05
+                   for xy in getattr(self, 'rejected_boxes', []))
+
+    def box_for_cable(self):
+        """With several boxes in view: use the one that has the chosen port, else the nearest
+        one with an open port of the cable's type (from the scan). One box, or none matching: no change.
+        Boxes whose close-up showed no right port are skipped. Returns True when a box matched."""
+        selection = self.targets.selection
+        sites = getattr(self, 'scan_ports', [])
+        wanted = None
+        if len(self.box_candidates) < 2 and not getattr(self, 'rejected_boxes', []):
+            return True
+        for index, box in enumerate(self.box_candidates):   # nearest the base first
+            if self.box_rejected(box):
+                continue
+            if selection and not getattr(self, 'rejected_boxes', []):
+                match = self.on_box((selection['port']['x'], selection['port']['y']), box)
+            else:
+                # An open port of the cable's type: not filled, and not too close to a filled one.
+                match = any(kind == self.connector_type and self.on_box((x, y), box)
+                            and self.targets.available((x, y)) for x, y, kind in sites)
+            if match:
+                wanted = index
+                break
+        if wanted is None:
+            self.get_logger().warn('No %s seen on any of the %d port boxes at the scan; keeping box %d (nearest)' % (
+                'chosen port' if selection else 'open ' + self.connector_type + ' port', len(self.box_candidates), self.box_index + 1))
+        elif wanted != self.box_index:
+            self.get_logger().info('Using port box %d: it has the %s' % (
+                wanted + 1, 'chosen port' if selection else 'open ' + self.connector_type + ' port'))
+            self.choose_box(self.box_candidates, wanted)
+        return wanted is not None
+
+    def rescan_for_port(self, stage, reason, report=None):
+        """Plug in hand above a box without a right port: remember that, go home, scan again
+        and go to the nearest other box with an open port of the cable's type."""
+        done = getattr(self, 'rescans_done', 0)
+        limit = max(0, int(self.param('box_rescans')))
+        if done >= limit:
+            raise RuntimeError(f'{reason}; no right port found after {done} rescans from home')
+        self.rescans_done = done + 1
+        if self.box is not None:
+            self.rejected_boxes = getattr(self, 'rejected_boxes', []) + [
+                (self.box.pose.position.x, self.box.pose.position.y)]
+        text = f'{reason}; home and scan for the nearest {self.connector_type} port ({done + 1}/{limit})'
+        self.get_logger().warn(text)
+        if report:
+            report(text)
+        self.call(self.named, MoveToNamed.Request(name='home', execute=True))
+        end = time.monotonic() + float(self.param('home_wait'))
+        while time.monotonic() < end:
+            if self.cancel.is_set():
+                raise RuntimeError('Stopped while waiting at home for the port rescan')
+            time.sleep(0.1)
+        after = self.get_clock().now().nanoseconds
+        self.scan_with_fallback(need_cable=False)
+        time.sleep(1.0)   # a few more frames of port labels
+        self.remember_scan_ports(after)
+        if not self.box_for_cable() or self.box_rejected(self.box):
+            raise RuntimeError(f'{reason}; the rescan from home shows no other port box with an open '
+                               f'{self.connector_type} port')
+        self.port = None
+        self.sequence.index = STEPS.index('move_fixture')
+        self.publish_status()
+        return f'{stage}: wrong ports on that box; rescanned from home; next={self.sequence.next_step}'
 
     def as_base(self, header, point):
         """Point in the mission frame. Detections normally arrive in it already."""
@@ -332,7 +629,8 @@ class MissionController(Node):
         return (v[0] + tr.x, v[1] + tr.y, v[2] + tr.z)
 
     def update_scene(self, box):
-        """Move the port box collision objects to where the D435 sees the box."""
+        """Move the port box collision objects to where the D435 sees the box in use, and
+        add the other boxes in view as plain obstacles (port_box_2, ...)."""
         if not self.param('update_planning_scene') or not self.scene.service_is_ready():
             self.get_logger().warning('Planning scene not updated with the detected port box')
             return
@@ -348,6 +646,21 @@ class MissionController(Node):
             obj.primitives = [SolidPrimitive(type=SolidPrimitive.BOX, dimensions=[float(v) for v in size])]
             obj.primitive_poses = [make_pose((p.x, p.y, centre_z), q)]
             scene.world.collision_objects.append(obj)
+        others = [b for k, b in enumerate(self.box_candidates) if k != self.box_index]
+        names = ['port_box_%d' % (k + 2) for k in range(len(others))]
+        for name, other in zip(names, others):
+            op, oo = other.pose.position, other.pose.orientation
+            obj = CollisionObject(id=name, operation=CollisionObject.ADD)
+            obj.header.frame_id = self.param('frame')
+            # 2 cm wider and longer than measured: seen from the side, a box reads a little small.
+            obj.primitives = [SolidPrimitive(type=SolidPrimitive.BOX, dimensions=[
+                float(other.length) + 0.02, float(other.width) + 0.02, float(op.z)])]
+            obj.primitive_poses = [make_pose((op.x, op.y, op.z/2), q_normalise((oo.x, oo.y, oo.z, oo.w)))]
+            scene.world.collision_objects.append(obj)
+        for name in self.extra_scene_boxes:
+            if name not in names:
+                scene.world.collision_objects.append(CollisionObject(id=name, operation=CollisionObject.REMOVE))
+        self.extra_scene_boxes = names
         result = self.wait(self.scene.call_async(ApplyPlanningScene.Request(scene=scene)), self.param('operation_timeout'))
         if not result.success:
             raise RuntimeError('MoveIt rejected the detected port box')
@@ -384,9 +697,50 @@ class MissionController(Node):
         return (tr.x, tr.y, tr.z), q_normalise((r.x, r.y, r.z, r.w))
 
     def detected_port(self, after_ns):
-        msg, x, y = self.observe('%s port' % self.connector_type, self.ports,
-                                 lambda m: (m.pose.position.x, m.pose.position.y), after_ns,
-                                 accept=lambda m: m.connector_type == self.connector_type)
+        """The port to use, from the close-up of the box: its labels are the truth (nearer and
+        sharper than the scan from home), each port being what most close-up frames call it.
+
+        A port chosen on the map is used when the close-up agrees it is the cable's type;
+        otherwise the nearest open port of the right type on this box. Without a choice: the
+        leftmost open one. No right port on this box although ports are seen: WrongPorts."""
+        position = lambda m: (m.pose.position.x, m.pose.position.y)
+        kind = self.connector_type
+        right = lambda m: (m.connector_type == kind and self.on_box(m) and self.targets.available(position(m))
+                           and self.port_type_at(position(m), after_ns) == kind)
+        selection = self.targets.selection
+        found = None
+        key = leftmost_key
+        if selection:
+            chosen = (selection['port']['x'], selection['port']['y'])
+            try:
+                msg, x, y = self.observe('chosen port', self.ports, position, after_ns, near=chosen)
+                seen = self.port_type_at((x, y), after_ns)
+            except RuntimeError:
+                msg, seen = None, None
+            if msg is not None and seen == kind:
+                if self.targets.is_closed((x, y)):
+                    raise ChoiceConflict('the chosen port is already closed', 'port')
+                if self.targets.too_close((x, y)):
+                    raise ChoiceConflict('the chosen port is too close to a filled port', 'port')
+                found = (msg, x, y)
+            else:
+                self.get_logger().warn('Close-up: the chosen port %s; looking for the nearest open %s port' % (
+                    'is not seen' if msg is None else f'is a {seen} port, the gripper holds a {kind} cable', kind))
+                key = lambda p: math.dist(p, chosen)
+        if found is None:
+            try:
+                found = self.observe('free %s port' % kind, self.ports, position, after_ns, accept=right, key=key)
+            except RuntimeError:
+                if self.cancel.is_set():
+                    raise
+                others = {self.port_type_at(position(m), after_ns) for m in list(self.ports)
+                          if self.fresh(m, after_ns) and self.on_box(m)} - {None}
+                if others:
+                    raise WrongPorts('the close-up of port box %d shows no open %s port (it shows: %s)' % (
+                        self.box_index + 1, kind, ', '.join(sorted(others))))
+                raise
+        msg, x, y = found
+        self.port_detected = ((x, y), msg.connector_type)
         o = msg.pose.orientation
         return (x, y, msg.pose.position.z), q_normalise((o.x, o.y, o.z, o.w))
 
@@ -492,7 +846,9 @@ class MissionController(Node):
         done = set()
         while True:
             try:
-                self.call(self.gripper_control, GripperControl.Request(command=command))
+                result = self.call(self.gripper_control, GripperControl.Request(command=command))
+                if command == 'CLOSE' and result.reason:
+                    self.get_logger().info('Gripper: ' + result.reason)
                 return
             except RuntimeError as ex:
                 text = str(ex)
@@ -506,6 +862,44 @@ class MissionController(Node):
                     self.call(self.gripper_control, GripperControl.Request(command='HOME'))
                 else:
                     raise
+
+    def on_fsr(self, msg):
+        if msg.valid and msg.fsr_enabled:
+            self.fsr.append((time.monotonic(), int(msg.force_raw_adc)))
+
+    def fsr_reading(self, window=0.4):
+        """Median raw FSR ADC over `window` s from now, or None without valid telemetry."""
+        start = time.monotonic()
+        while time.monotonic() - start < window + 1.0 and not self.cancel.is_set():
+            values = [v for t, v in list(self.fsr) if t >= start]
+            if values and time.monotonic() - start >= window:
+                return int(statistics.median(values))
+            time.sleep(0.02)
+        return None
+
+    def check_grip(self, when):
+        """FSR evidence that a plug is between the jaws. Raw ADC only, not a force.
+
+        With fsr_grip_threshold 0 the reading is only logged (to choose the threshold)."""
+        if not self.param('fsr_grip_check'):
+            return
+        threshold = int(self.param('fsr_grip_threshold'))
+        value = self.fsr_reading()
+        opened = 'unknown' if self.fsr_open is None else str(self.fsr_open)
+        if value is None:
+            if threshold > 0:
+                raise RuntimeError(f'No valid FSR reading {when}: cannot confirm the grip')
+            self.get_logger().warn(f'FSR {when}: no valid reading (not checked)')
+            return
+        if threshold <= 0:
+            self.get_logger().info(f'FSR {when}: {value} raw ADC (jaws open: {opened}); '
+                                   'fsr_grip_threshold 0, not checked')
+        elif value < threshold:
+            raise RuntimeError(f'FSR {when}: {value} raw ADC, below the grip threshold {threshold} '
+                               f'(jaws open: {opened}): no plug in the gripper')
+        else:
+            self.get_logger().info(f'FSR {when}: {value} raw ADC, plug held (threshold {threshold}, '
+                                   f'jaws open: {opened})')
 
     def grip(self, width, require_object=False):
         if self.param('gripper_interface') == 'control':
@@ -912,6 +1306,8 @@ class MissionController(Node):
         if self.sequence.failed or self.cancel.is_set():
             raise RuntimeError('Mission stopped/failed; inspect state, then reset')
         if stage == 'complete':
+            if self.sequence.all_done:
+                return f'complete: all cables done ({self.inserted_count()} inserted)'
             if self.param('repeat'):
                 self.sequence.restart()
                 self.publish_status()
@@ -933,7 +1329,17 @@ class MissionController(Node):
             except RuntimeError:
                 self.scan_reference = None
         elif stage == 'scan_workspace':
-            msg = self.scan_with_fallback()
+            try:
+                msg = self.scan_for_cable()
+            except NothingLeft as ex:
+                return self.end_of_cables(ex)
+            selection = self.targets.selection
+            if selection and msg.connector_type != selection['cable']['type']:
+                raise ChoiceConflict(f"the chosen cable now looks like {msg.connector_type} "
+                                     f"(chosen as {selection['cable']['type']})", 'cable')
+            self.rescans_done = 0   # new cable: box rescans count from zero
+            self.rejected_boxes = []
+            self.remember_scan_ports()
             self.cable_scan = msg
             self.grasp = self.grasp_in_base(msg)
             self.connector_type = msg.connector_type
@@ -946,11 +1352,20 @@ class MissionController(Node):
             # Close-up: much better position and direction than the view from home.
             g = self.grasp.pose.position
             msg = self.observe_cable(self.depth_after_ns, near=(g.x, g.y), need_direction=False)
+            if msg.connector_type != self.connector_type:
+                # The close-up is the source of truth for the type (nearer, sharper view).
+                selection = self.targets.selection
+                if selection and msg.connector_type != selection['port']['type']:
+                    raise ChoiceConflict(f'the close-up sees a {msg.connector_type} cable; the chosen port is '
+                                         f"{selection['port']['type']}", 'cable')
+                self.get_logger().warn(f'Close-up sees a {msg.connector_type} cable (the scan saw '
+                                       f'{self.connector_type}): using {msg.connector_type}')
             o = self.grasp.pose.orientation
             self.grasp = self.grasp_in_base(msg, reference=(o.x, o.y, o.z, o.w))
             self.connector_type = msg.connector_type
             self.log_grasp('Close-up')
             self.get_logger().info(f'Close-up: {msg.connector_type} grasp refined')
+            self.box_for_cable()   # the cable type is final here
         elif stage == 'open_gripper':
             self.grip(self.param('open_width'))
         elif stage == 'approach':
@@ -963,7 +1378,19 @@ class MissionController(Node):
             else:
                 self.move_to(self.grasp, cartesian=True)
         elif stage == 'close_gripper':
+            if self.param('fsr_grip_check'):
+                self.fsr_open = self.fsr_reading()
             self.grip(self.param('closed_width'), require_object=True)
+            if self.param('fsr_grip_check'):
+                end = time.monotonic() + float(self.param('fsr_settle'))
+                while time.monotonic() < end and not self.cancel.is_set():
+                    time.sleep(0.02)
+                try:
+                    self.check_grip('after closing')
+                except RuntimeError:
+                    self.grip(self.param('open_width'))   # open again, so a retry closes afresh
+                    raise
+            self.holding = True   # pauses the vision rule for closed ports
             self.call(self.payload, SetBool.Request(data=True))
         elif stage == 'lift':
             lift = copy.deepcopy(self.grasp)
@@ -971,6 +1398,7 @@ class MissionController(Node):
             self.move_to(lift, cartesian=True)
             if self.param('contact_descent'):
                 self.call(self.table_contact, SetBool.Request(data=False))
+            self.check_grip('after the lift')
         elif stage == 'move_fixture':
             # Waypoint 2: above the box from the scan, gripper still pointing down.
             self.move_to(self.above_box_pose())
@@ -979,14 +1407,24 @@ class MissionController(Node):
             if self.param('port_source') == 'urdf':
                 self.port = self.urdf_port()
             else:
-                self.box = self.observe_box(self.depth_after_ns)
+                # Close-up of the box in use (another box may be in view too).
+                near = (self.box.pose.position.x, self.box.pose.position.y) if self.box is not None else None
+                self.box = self.observe_box(self.depth_after_ns, near=near)
+                if self.box_index < len(self.box_candidates):
+                    self.box_candidates[self.box_index] = self.box
                 self.update_scene(self.box)
                 self.port = self.detected_port(self.depth_after_ns)
             dx, dy = (float(v) for v in self.param('port_offset'))
             x, y, z = self.port[0]
+            outward = float(self.param('port_offset_outward'))
+            if abs(x) >= abs(y):
+                dx += math.copysign(outward, x)
+            else:
+                dy += math.copysign(outward, y)
             self.port = ((x + dx, y + dy, z), self.port[1])
-            self.get_logger().info('%s port at (%.3f, %.3f, %.3f), insertion target (%.3f, %.3f) with port_offset'
-                                   % (self.connector_type, x, y, z, x + dx, y + dy))
+            self.get_logger().info('%s port at (%.3f, %.3f, %.3f), insertion target (%.3f, %.3f) with port_offset '
+                                   'and %.1f mm outward along %s' % (self.connector_type, x, y, z, x + dx, y + dy,
+                                                                    1000*outward, 'x' if abs(x) >= abs(y) else 'y'))
         elif stage == 'move_insert':
             # Turn the gripper once, high above the port; the rest is straight down. Tried in
             # order, each tested plan-only first so a blocked one never starts moving:
@@ -1052,6 +1490,11 @@ class MissionController(Node):
                 raise
         elif stage == 'release':
             self.grip(self.param('open_width'))
+            self.holding = False
+            if self.port_detected:
+                with self.targets_lock:
+                    self.targets.mark_closed(self.port_detected[0], self.port_detected[1], 'inserted')
+                self.publish_targets()
             self.call(self.payload, SetBool.Request(data=False))
             self.call(self.contact, SetBool.Request(data=False))
         elif stage == 'retreat':
@@ -1064,6 +1507,8 @@ class MissionController(Node):
             self.move_to(staging, cartesian=True)
         elif stage == 'return_home':
             self.call(self.named, MoveToNamed.Request(name='home', execute=True))
+            with self.targets_lock:
+                self.targets.clear_selection()   # a choice lasts one cycle
         self.sequence.advance()
         self.publish_status()
         return f'{stage} succeeded; next={self.sequence.next_step}'
@@ -1080,10 +1525,17 @@ class MissionController(Node):
             try:
                 return self.perform()
             except Exception as ex:
+                if isinstance(ex, (ChoiceConflict, NothingLeft)):
+                    raise   # the operator chooses again / nothing to retry
                 reason = str(ex)
+                if isinstance(ex, WrongPorts) and not self.cancel.is_set():
+                    return self.rescan_for_port(stage, reason, report)
                 if (self.cancel.is_set() or self.sequence.failed or isinstance(ex, InsertionCheckFailed)
                         or (give_up and give_up(ex))):
                     raise
+                if stage in self.RESCAN_STAGES and self.blocked_by_planning(reason):
+                    # The same plan would fail the same way: no retries. Home, rescan, again.
+                    return self.rescan_box(stage, reason, report)
                 if attempt == retries:
                     raise RuntimeError(f'{stage} failed after {retries + 1} attempts: {reason}') from ex
                 self.get_logger().warn(f'{stage} failed (attempt {attempt + 1} of {retries + 1}): {reason}; retrying')
@@ -1100,6 +1552,70 @@ class MissionController(Node):
                     time.sleep(0.05)
                 if self.cancel.is_set():
                     raise RuntimeError(f'{stage} stopped during retry; last error: {reason}') from ex
+
+    RESCAN_STAGES = ('move_fixture', 'move_insert', 'pre_insert')
+    PLANNING_FAILURES = ('cannot be reached', 'Cartesian path incomplete', 'leaves the straight line',
+                         'No arm configuration', 'collision', 'collide', 'Planning failed', 'IK')
+
+    def blocked_by_planning(self, reason):
+        """True when the move was refused at planning (collision / no reachable pose), not
+        while executing: repeating it without new information cannot succeed."""
+        return 'execution failed' not in reason and any(text in reason for text in self.PLANNING_FAILURES)
+
+    def rescan_box(self, stage, reason, report=None):
+        """Plug in hand, the way to the port is blocked: go home, look at the box again (it may
+        have been moved to give clearance), update the scene and restart at move_fixture."""
+        switched = self.switch_box(stage, reason, report)
+        if switched:
+            return switched
+        done = getattr(self, 'rescans_done', 0)
+        limit = max(0, int(self.param('box_rescans')))
+        if done >= limit:
+            raise RuntimeError(f'{stage} blocked after {done} rescans of the box from home (no retries: the '
+                               f'same plan fails the same way): {reason}')
+        self.rescans_done = done + 1
+        text = f'{stage} blocked ({reason}); home and box rescan {done + 1}/{limit}'
+        self.get_logger().warn(text)
+        if report:
+            report(text)
+        self.recover_robot(stage, reason)
+        if self.rearm.service_is_ready():
+            self.call(self.rearm, Trigger.Request())
+        before = [(b.pose.position.x, b.pose.position.y) for b in self.box_candidates] or (
+            [(self.box.pose.position.x, self.box.pose.position.y)] if self.box is not None else [])
+        self.call(self.named, MoveToNamed.Request(name='home', execute=True))
+        end = time.monotonic() + float(self.param('home_wait'))
+        while time.monotonic() < end:
+            if self.cancel.is_set():
+                raise RuntimeError('Stopped while waiting at home for the box rescan')
+            time.sleep(0.1)
+        self.scan_with_fallback(need_cable=False)
+        new = self.box.pose.position
+        # Against the nearest box seen before (several boxes may be in view).
+        moved = min((math.dist((new.x, new.y), xy) for xy in before), default=float('nan'))
+        self.get_logger().info('Rescan: port box at (%.3f, %.3f), %.0f mm from where it was; approaching again'
+                               % (new.x, new.y, 1000*moved))
+        self.port = None
+        self.sequence.index = STEPS.index('move_fixture')
+        self.publish_status()
+        return f'{stage} blocked; box rescanned from home; next={self.sequence.next_step}'
+
+    def switch_box(self, stage, reason, report=None):
+        """Several port boxes in view and the one in use is blocked: use the next nearest one."""
+        if self.box_index + 1 >= len(self.box_candidates):
+            return None
+        text = f'{stage} blocked at port box {self.box_index + 1} ({reason}); trying port box {self.box_index + 2}'
+        self.get_logger().warn(text)
+        if report:
+            report(text)
+        self.recover_robot(stage, reason)
+        if self.rearm.service_is_ready():
+            self.call(self.rearm, Trigger.Request())
+        self.choose_box(self.box_candidates, self.box_index + 1)
+        self.port = None
+        self.sequence.index = STEPS.index('move_fixture')
+        self.publish_status()
+        return f'{stage} blocked; switched to port box {self.box_index + 1}; next={self.sequence.next_step}'
 
     def recover_robot(self, stage, reason):
         """Real UR5e between retries: if the robot program stopped, resend it, unless the robot
@@ -1144,9 +1660,12 @@ class MissionController(Node):
         if not self.lock.acquire(blocking=False):
             response.message = 'Mission busy'
             return response
+        stage = self.sequence.next_step
         try:
             response.message = self.perform_with_retries()
             response.success = True
+        except ChoiceConflict as ex:
+            response.message = self.conflict_stop(stage, ex)
         except Exception as ex:
             self.sequence.fail()
             self.cancel.set()
@@ -1158,6 +1677,45 @@ class MissionController(Node):
         return response
 
     def reset(self, request, response):
+        """Manual full reset: the workspace is assumed reset by hand, so every port opens again."""
+        return self.clear_state(response, full=True)
+
+    def resume(self, request, response):
+        """Continue after a failure or stop: closed ports and the cable count stay, the next cable
+        starts from home. Remove any plug left in the gripper or half-inserted first."""
+        if not (self.sequence.failed or self.cancel.is_set()):
+            response.message = 'Nothing to continue from: the mission has not failed or stopped'
+            return response
+        return self.clear_state(response, full=False)
+
+    def next_cable(self, request, response):
+        """Automatic reset between cables: back to the scan, everything learnt so far kept."""
+        if not self.lock.acquire(blocking=False):
+            response.message = 'Mission busy'
+            return response
+        try:
+            if self.sequence.failed or self.cancel.is_set():
+                response.message = 'The mission failed or was stopped: Continue or Reset all first'
+            elif self.sequence.next_step != 'complete':
+                response.message = f'The current cable is not finished (next: {self.sequence.next_step})'
+            else:
+                self.sequence.restart()
+                self.forget_cable()
+                response.success = True
+                response.message = f'Next cable ({self.sequence.cycle + 1}); next={self.sequence.next_step}'
+        finally:
+            self.lock.release()
+            self.publish_status()
+        return response
+
+    def forget_cable(self):
+        """Per-cable state; the scene box and closed ports stay."""
+        self.cable_scan = self.port = self.grasp = self.seated = self.connector_type = None
+        self.port_detected = None
+        self.rescans_done = 0
+        self.rejected_boxes = []
+
+    def clear_state(self, response, full):
         if not self.lock.acquire(blocking=False):
             response.message = 'Busy: stop first and wait for active command to finish'
             return response
@@ -1170,15 +1728,36 @@ class MissionController(Node):
                 self.call(self.rearm, Trigger.Request())
             if self.table_contact.service_is_ready():
                 self.call(self.table_contact, SetBool.Request(data=False))
-            self.sequence = Sequence()
-            self.cable_scan = self.box = self.port = self.grasp = self.seated = self.connector_type = None
+            if full:
+                self.sequence = Sequence()
+                self.box = None
+                self.box_candidates, self.box_index = [], 0
+            else:
+                # The plug was taken out by hand: drop it from the planning scene too.
+                for client in (self.payload, self.contact):
+                    if client.service_is_ready():
+                        self.call(client, SetBool.Request(data=False))
+                self.sequence.resume()
+            self.forget_cable()
+            with self.targets_lock:
+                if full:
+                    self.targets.reset()   # closed ports open again, choice dropped
+                else:
+                    self.targets.clear_selection()   # a choice lasts one cycle
+                self.conflict = None
+            self.holding = False
+            self.publish_targets()
             response.success = True
-            response.message = 'Sequence reset; motion latch rearmed; robot/grip/payload state unchanged'
+            response.message = ('Full reset: sequence, closed ports and choice cleared; motion latch rearmed; '
+                                'robot/grip/payload state unchanged' if full else
+                                f'Continuing with cable {self.sequence.cycle + 1} from home; '
+                                f'{self.inserted_count()} closed port(s) kept; motion latch rearmed')
         except Exception as ex:
             self.cancel.set()
             response.message = str(ex)
         finally:
             self.lock.release()
+            self.publish_status()
         return response
 
     def stop_mission(self, request, response):
@@ -1205,26 +1784,22 @@ class MissionController(Node):
             while True:
                 stage = self.sequence.next_step
                 if stage == 'complete':
-                    if not self.param('repeat'):
+                    if not self.param('repeat') or self.sequence.all_done:
                         break
                     self.sequence.restart()
                     continue
                 handle.publish_feedback(ExecuteTask.Feedback(stage=stage))
-                # Repeat mode ends cleanly when no further cable is observed (no retries).
-                no_more_cables = lambda ex, stage=stage: (stage == 'scan_workspace' and self.sequence.cycle > 0
-                                                          and 'No fresh' in str(ex))
-                try:
-                    self.perform_with_retries(
-                        report=lambda text: handle.publish_feedback(ExecuteTask.Feedback(stage=text)),
-                        give_up=no_more_cables)
-                except RuntimeError as ex:
-                    if no_more_cables(ex):
-                        self.sequence.index = len(STEPS)
-                        break
-                    raise
+                # Repeat mode ends cleanly when no further cable (or free port) is found: the
+                # scan stage then finishes the sequence (scan_for_cable, end_of_cables).
+                self.perform_with_retries(
+                    report=lambda text: handle.publish_feedback(ExecuteTask.Feedback(stage=text)))
             result.success = True
-            result.reason = 'Cable cycle complete: inserted, released, robot at home'
+            result.reason = (f'All cables done: {self.inserted_count()} inserted, robot at home' if self.sequence.all_done
+                             else 'Cable cycle complete: inserted, released, robot at home')
             handle.succeed()
+        except ChoiceConflict as ex:
+            result.reason = self.conflict_stop(self.sequence.next_step, ex)
+            handle.abort()
         except Exception as ex:
             self.sequence.fail()
             self.cancel.set()

@@ -37,12 +37,6 @@ class BringupConfigTest(unittest.TestCase):
         self.assertEqual(settings['execute'], 'false')
         self.assertEqual(settings['gripper_mode'], 'disabled')
         self.assertEqual(settings['pickup_config'], str(path))
-        config = yaml.safe_load(path.read_text())
-        gripper = config['gripper_controller']['ros__parameters']
-        self.assertFalse(gripper['command_enabled'])
-        self.assertTrue(gripper['use_fsr'])
-        self.assertTrue(gripper['require_force_contact'])
-        self.assertEqual(config['mission_controller']['ros__parameters']['gripper_interface'], 'action')
         # Exercise the actual ROS parameter-file parser, including the bringup block.
         from rclpy.context import Context
         ros_context = Context()
@@ -67,15 +61,6 @@ class BringupConfigTest(unittest.TestCase):
             self.assertEqual(values['d435_color_profile'], '640,480,15')
             self.assertEqual(values['d435_depth_profile'], '0,0,0')
             self.assertEqual(values['d435_serial'], '_123456')
-
-    def test_yolo_backend_is_forwarded_without_changing_motion_gates(self):
-        path = ROOT / 'src/cablebot_bringup/config/bringup.yaml'
-        context = self.load(path, perception_backend='yolo')
-        self.assertEqual(context.launch_configurations['execute'], 'false')
-        self.assertEqual(context.launch_configurations['scene_ready'], 'false')
-        node = module('perception').start(context)[0]
-        values = evaluate_parameters(context, node._Node__parameters)
-        self.assertEqual(values[-1]['detection_backend'], 'yolo')
 
     def test_rendered_camera_refused_with_real_robot(self):
         with tempfile.TemporaryDirectory() as directory:

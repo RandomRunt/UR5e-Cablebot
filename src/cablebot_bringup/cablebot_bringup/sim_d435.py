@@ -24,11 +24,13 @@ OPTICAL = 'camera_color_optical_frame'
 
 
 def parse_scene(text):
-    """'cable_x,cable_y,cable_yaw_deg,box_x,box_y,box_yaw_deg' (metres, degrees)."""
+    """'cable_x,cable_y,cable_yaw_deg,box_x,box_y,box_yaw_deg[,box2_x,box2_y,box2_yaw_deg...]'
+    (metres, degrees). Returns the first six values and a list of extra boxes."""
     values = [float(v) for v in text.split(',')]
-    if len(values) != 6:
-        raise ValueError('sim_scene needs cable x,y,yaw and box x,y,yaw')
-    return values
+    if len(values) < 6 or len(values) % 3:
+        raise ValueError('sim_scene needs cable x,y,yaw and box x,y,yaw (then x,y,yaw per extra box)')
+    extra = [((values[i], values[i + 1]), math.radians(values[i + 2])) for i in range(6, len(values), 3)]
+    return values[:6], extra
 
 
 class SimD435(Node):
@@ -50,11 +52,11 @@ class SimD435(Node):
         self.declare_parameter('port_seat_depth', 0.011)
         # Real table height relative to the model's (stand-in wrench; real robot: about -4.3 mm).
         self.declare_parameter('fake_table_z', 0.0)
-        cx, cy, cyaw, bx, by, byaw = parse_scene(self.get_parameter('scene').value)
+        (cx, cy, cyaw, bx, by, byaw), extra_boxes = parse_scene(self.get_parameter('scene').value)
         cyaw = math.radians(cyaw)
         kind = self.get_parameter('cable_type').value
         self.scene = SyntheticScene([dict(tip=(cx, cy), yaw=cyaw, type=kind)], (bx, by), math.radians(byaw),
-                                    labels=bool(self.get_parameter('labels').value))
+                                    labels=bool(self.get_parameter('labels').value), extra_boxes=extra_boxes)
         self.grasp_point = (cx - 0.028*math.cos(cyaw), cy - 0.028*math.sin(cyaw))
         self.cable_tip = (cx, cy)
         self.tip_from_tcp = 0.028
@@ -138,8 +140,10 @@ class SimD435(Node):
                     pose.orientation.w = 1.0
                 self.yolo_cable.publish(msg)
         s = self.scene
-        for index, (kind, offset) in enumerate(s.ports):
-            point = (s.box_center[0] + offset*math.cos(s.box_yaw), s.box_center[1] + offset*math.sin(s.box_yaw), s.box_top)
+        every = [(number, kind, offset, center, yaw) for number, (center, yaw) in enumerate(s.boxes)
+                 for kind, offset in s.ports]
+        for index, (number, kind, offset, center, yaw) in enumerate(every):
+            point = (center[0] + offset*math.cos(yaw), center[1] + offset*math.sin(yaw), s.box_top)
             local = optical(point)
             if local is None:
                 continue
@@ -156,18 +160,20 @@ class SimD435(Node):
         h = s.box_top
         if tip[2] >= h:
             return 0.0
-        c, n = math.cos(s.box_yaw), math.sin(s.box_yaw)
-        dx, dy = tip[0] - s.box_center[0], tip[1] - s.box_center[1]
-        along, across = dx*c + dy*n, -dx*n + dy*c
-        if abs(along) > s.box_size[0]/2 or abs(across) > s.box_size[1]/2:
-            return 0.0
         depth = h - tip[2]
-        for _, offset in s.ports:
-            if math.hypot(along - offset, across) < 0.001:
-                seat = float(self.get_parameter('port_seat_depth').value)
-                # Contact springs from the opening on (real USB-A: ~7 N over 12 mm), then the seat.
-                return 1.5 + 300.0*depth + 50000.0*max(0.0, depth - seat)
-        return 50000.0*depth   # plastic box top: stiff
+        for center, yaw in s.boxes:
+            c, n = math.cos(yaw), math.sin(yaw)
+            dx, dy = tip[0] - center[0], tip[1] - center[1]
+            along, across = dx*c + dy*n, -dx*n + dy*c
+            if abs(along) > s.box_size[0]/2 or abs(across) > s.box_size[1]/2:
+                continue
+            for _, offset in s.ports:
+                if math.hypot(along - offset, across) < 0.001:
+                    seat = float(self.get_parameter('port_seat_depth').value)
+                    # Contact springs from the opening on (real USB-A: ~7 N over 12 mm), then the seat.
+                    return 1.5 + 300.0*depth + 50000.0*max(0.0, depth - seat)
+            return 50000.0*depth   # plastic box top: stiff
+        return 0.0
 
     def publish_wrench(self):
         try:

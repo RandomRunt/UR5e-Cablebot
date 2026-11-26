@@ -1,18 +1,11 @@
 # Pickup and transfer: incremental testing
 
-For runnable `cablebot.sh` examples and terminal layouts, see the
-[scripts README](../scripts/README.md).
-
 > Gateway 2 motion planning, gripper/PC model, RViz and the real UR5e path test: see [MOTION_PLANNING.md](MOTION_PLANNING.md).
 
 The mission is driven by the eye-in-hand D435 only: it scans from home, picks the cable, stops above the port box, checks the ports, inserts and returns home (see [MOTION_PLANNING.md](MOTION_PLANNING.md) section 1b). The webcam was removed on 2026-11-04. The tests below build up to that step by step. Test on a stationary table.
 
 See the [editable system diagram](../system_architecture.drawio) and
 [PNG preview](../system_architecture.drawio.png) for package/node and interface details.
-The diagram includes the FSR service mission path and the default mock/measured-width
-action path. To update it, edit `system_architecture.drawio`, then run
-`/usr/bin/python3 generate_architecture.py`; `--check` validates both PNG previews
-and their embedded editable XML. This does not test ROS nodes or hardware.
 
 There are three independent boundaries:
 
@@ -55,9 +48,7 @@ Only **Ubuntu 22.04 LTS with ROS 2 Humble** is supported. The shell entrypoints 
 rosdep install --from-paths src --ignore-src -r -y
 ```
 
-Perception uses `cv_bridge`, OpenCV, `message_filters` and `tf2_ros`. The D435 hardware additionally needs the upstream `realsense2_camera` package. Firmware uses ArduinoJson 7. Geometric perception needs no learned runtime.
-The optional YOLO backend ships a trained four-class checkpoint and uses an
-isolated Python 3.10 worker; see section 4 below.
+Perception uses `cv_bridge`, OpenCV, `message_filters` and `tf2_ros`. The D435 hardware additionally needs the upstream `realsense2_camera` package. Firmware uses ArduinoJson 7. No model weights are needed.
 
 ### Simulation of the full mission (no devices)
 
@@ -139,6 +130,31 @@ descent (`/motion/table_contact`). It fails without gripping if there is no cont
 `Finger tips on the table at TCP z ... (+/-x mm from the model)`. In simulation `sim_d435` stands in for
 the force sensor. First real trial: no cable, low speed slider, hand on the e-stop.
 
+### Two (or more) port boxes in view
+
+Every box-sized block in the depth image is reported (`/port_box_pose`, one message per box). The
+mission uses the box nearest the robot base (the shortest reach), takes the port only from that box
+and adds every other box to the planning scene as an obstacle (`port_box_2`, ..., 2 cm larger than
+measured). If the approach to the box in use cannot be planned, it tries the next nearest box
+before the home-and-rescan of `box_rescans`. The log shows `2 port boxes in view; using box 1 ...`.
+
+Which box (since 2026-11-26): once the close-up of the cable has fixed its type, the mission uses the
+nearest box that showed an open port of that type at the scan (`Using port box 2: it has the open
+usb_a port`), or the box holding the port chosen on the map. Above the box, the close-up's port
+labels are the truth: each port is what most close-up frames call it. A port chosen on the map that
+turns out to be the other type is replaced by the nearest open port of the right type on that box.
+If the box shows ports but no open one of the right type, the mission does not insert: it goes home
+with the plug, scans again and goes to the nearest other box with a right port
+(`... home and scan for the nearest usb_a port (1/2)`, counted in `box_rescans`); with no such box it
+fails with that reason.
+
+- Each box must be completely inside the camera view at home and stand apart from the other:
+  boxes that touch read as one block of the wrong size and neither is detected. Leave a gap
+  of a few centimetres.
+- A box partly outside the image is not detected, so it is not an obstacle either.
+- Simulation: add `x,y,yaw` per extra box to `sim_scene`, e.g.
+  `sim_scene:=0.40,0.25,0,0.52,0.05,0,0.55,0.40,0`.
+
 ### Finding the cable (YOLO misses, wire out of view, scan fallback)
 
 - What the D435 sees from home (sim TF): the camera sits at about x 0.64, y 0.15, z 0.61 and sees
@@ -153,15 +169,46 @@ the force sensor. First real trial: no cable, low speed slider, hand on the e-st
 - The `cable_pose_estimator` 5 s line counts cables with direction, fallback directions and
   geometric cables used.
 - `real-run` now runs without prompts: it powers on the robot and sends the program if needed,
-  counts down 5 s and runs the whole mission. `--confirm` restores the two RUN prompts.
+  counts down 5 s and runs the whole mission. There are no typed RUN prompts any more (removed
+  2026-11-25 at the user's request, here and in the dashboard).
 - YOLO and mission `min_confidence` 0.3 (was 0.5).
+
+### FSR grip check
+
+With `fsr_grip_check: true` (and `gripper_interface: control`) the mission reads the gripper's FSR
+from `/gripper/telemetry`: once with the jaws open before `close_gripper`, again `fsr_settle` (0.5 s)
+after CLOSE, and again after `lift`. The value is the raw ADC count (0-4095), not a force.
+
+- `fsr_grip_threshold: 0` (current value, nothing measured yet): the readings are only logged, e.g.
+  `FSR after closing: 812 raw ADC (jaws open: 4); fsr_grip_threshold 0, not checked`.
+- To set it: run a few picks, note the "after closing" value with a plug held and with the jaws
+  closed on nothing, and set `fsr_grip_threshold` between the two.
+- With a threshold set: a reading below it after CLOSE opens the gripper and fails the stage
+  (`no plug in the gripper`), which the stage retries repeat; below it after the lift fails `lift`
+  (plug dropped). No valid FSR telemetry also fails the stage.
+
+**Closing until the FSR threshold** (`gripper_controller`, `close_until_fsr: true` in the local
+config): CLOSE first goes to `close_angle_deg` (60), then keeps closing in `close_step_deg` (2 deg)
+steps, one per second, until the FSR reaches `fsr_close_threshold` (700 raw ADC, from the held USB-A
+readings 713 / 1062). It stops closing when the reading has not changed by more than
+`fsr_change_adc` (10) for `fsr_stall_time` (1 s, i.e. one step; `fsr_contact_time` 3 s while the reading is
+still below `fsr_contact_adc` 30, because a narrow plug such as the RJ45 only reaches the pad a few
+degrees past the close angle), whatever the reading is, and puts the servo back
+at the angle of the last change; it never goes past `close_limit_angle_deg` (35, NOT MEASURED: check
+that the jaws and servo tolerate it). CLOSE never fails for a low reading; the result is logged, e.g.
+`Gripper: CLOSE: FSR unchanged: stopped closing; FSR 3 raw ADC (threshold 700), servo 60.0 deg`.
+With this in use the mission's own `fsr_grip_threshold` is 0 (readings logged, no stage failure), so
+an empty gripper carries on to the port box.
+
+The firmware's own contact detector (`FORCE_CONTACT_ENABLED`) stays off: it releases the servo on
+contact, so the jaws would stop holding.
 
 ### Force-verified insertion and port search
 
 With `insertion_force_check: true` only the wrist force sensor decides whether the plug is in.
 At `align_height` (plug pointing down) the mission takes the resting force, converts the sensor
 reading into the vertical push-back in `base_link` and presses down slowly
-(`insertion_velocity_scale` 0.003) until the push-back passes `insertion_stop_force` (15 N), at most
+(`insertion_velocity_scale` 0.003) until the push-back passes the stop force (`insertion_stop_force_usb_a` 25 N, `insertion_stop_force_rj45` 35 N since 2026-11-26), at most
 `insertion_first_reach` (10 mm) past the expected seat, and never deeper than the collision model
 allows (the log says "Press limited ..."). The real tip height is not measured, so heights are
 judged relative to the contacts, not absolutely:
@@ -188,6 +235,13 @@ no retry after `/mission/stop`, a cancel or Ctrl-C. A retry repeats the stage fr
 is: for example a failed `insert` descends again from where it stopped. Set `stage_retries: 0` to
 fail on the first error.
 
+Exception, after the pick (`move_fixture`, `move_insert`, `pre_insert`): when the move is refused at
+planning (collision with the box, no reachable pose, blocked straight line) the same plan would
+fail the same way, so it is not retried. The robot goes home with the plug, waits `home_wait`,
+rescans the box (`scan_fallback_offsets` apply), updates the scene and starts again at
+`move_fixture`, at most `box_rescans` (2) times; the log shows how far the box moved. After that the
+mission fails with `<stage> blocked after 2 rescans ...`. Execution failures still use the retries.
+
 ### Insertion offset and plug orientation
 
 The mission logs `<type> port at (...), insertion target (...)` and `Inserting <type> from the far|robot side`.
@@ -204,6 +258,98 @@ The mission logs `<type> port at (...), insertion target (...)` and `Inserting <
   and the log says `PLUG TURNED 180 DEG`. Keyed plugs then usually arrive upside down; the force
   check lifts them out. Place the box centre at about x 0.50-0.60 m to insert from the far side.
 
+### Browser dashboard (instead of terminals)
+
+One command for the real robot: `scripts/cablebot.sh web-real [bringup_config:=PATH] [velocity_scale:=0.1]`
+(`scripts/web_real.sh`). It checks the dashboard's apt packages, starts the web stack (output in
+`log/web_*.log`), points the dashboard at the real config (default
+`config/local/bringup_motion_test.yaml`, else `config/local/bringup.yaml`), runs the real-robot
+checks, starts the real session and opens http://localhost:8000. Like `real-run`, it then waits for
+the robot and collision scene, and powers on the UR5e, releases the brakes and sends the robot program
+only if the program is still not running (pendant in Remote Control); a robot that is already on is
+left alone. The arm moves only from the page's Mission control
+(Next stage / Insert one cable / Insert all cables / Continue). Ctrl-C stops the session and the web stack. Never run on the robot or with the dashboard packages installed (2026-11-25).
+
+```bash
+sudo apt install ros-humble-rosbridge-suite ros-humble-web-video-server   # once
+sudo apt install xvfb x11vnc novnc websockify                             # optional: only for rviz_view:=true
+scripts/cablebot.sh web                        # then open http://localhost:8000
+```
+
+Layout: the header holds Sim | Real, the real-robot velocity scale, Start / Stop for the session
+and STOP ALL (`/motion/stop`, `/mission/stop`, `/gripper/stop`). Below it, one screen (fits
+1080x720) shows a top-down workspace map as the background, the two camera streams stacked on the left (topic chosen
+in each header) and Mission control top right (stages, Next stage / Insert one cable / Insert all
+cables, Continue / Reset all / Stop).
+Everything else is under Debugging further down: Detections, Wrist force, Gripper commands, FSR
+telemetry, Session details (real-robot checks, log tail) and the ROS log. Panels collapse or
+maximise (Esc restores); collapsed cameras stop streaming. UR power/brakes/protective stops are
+handled on the pendant.
+
+Start launches the session through `launch_manager`: `cablebot.sh sim-mission`, or the same
+`pickup` launch as `real-run` with `config/local/bringup.yaml`, execution enabled, velocity scale
+0.1 by default, and no RViz (`launch_rviz:=false`; the map replaces it). Real starts only when every `real-run`
+check passes (Session details shows them). Starting never moves the arm; unless a page-started
+simulation is running, Next stage and the Insert buttons refuse while the UR reports its robot program is
+not running (no typed confirmations). Stop calls
+`/motion/stop` and `/mission/stop`, then Ctrl-C to the session; stopping `web` also stops it. A
+launch started from a terminal still works (its RViz opens on the desktop as usual); the page
+then treats it as real for that check and refuses Start while it runs. The motion execution
+gates are unchanged.
+
+Mission control buttons (2026-11-26):
+- Next stage: one `/mission/next` (with its stage retries).
+- Insert one cable: stages until the current cable is finished; on a finished cable it first calls
+  `/mission/next_cable` (the automatic reset: back to the scan, closed ports and everything learnt
+  kept). Insert all cables repeats that until the scan finds no pickable cable (from the second
+  cable on) or no free port of the cable's type among the ports it sees, then goes home
+  ("complete: all cables done"). Both ask once before moving (`confirm()`).
+- Continue (shown after a failure or Stop): `/mission/continue` clears the failure, rearms motion,
+  detaches the held plug from the planning scene and starts the next cable from home; closed ports
+  stay. Remove any plug left in the gripper or half inserted first.
+- Reset all: `/mission/reset`, the manual reset, asks first: forgets closed ports, the choice and
+  the sequence, for a workspace reset by hand (plugs pulled out).
+- The status shows "cable n, m inserted". Everything listens on 127.0.0.1 only.
+
+- Workspace map (looking down on base_link, x up, y left; grid 0.1 m; flat light-brown table
+  surface, everything to scale in metres): MoveIt planning-scene objects (polled every 2 s from
+  `/get_planning_scene`: table edge, port box; the safety walls are not drawn), ports from
+  `/port_pose` at their true opening size (USB-A blue, RJ45 yellow), everything else on
+  `/cablebot/markers` and `/representative_path/targets` drawn like RViz (detections with their
+  confidence labels, grasp/port arrows, cable outlines; markers expire with their lifetime), the
+  `/motion/target_pose` crosshair, and the gripper from `/dashboard/tcp_pose` (dark grey: x-y marker,
+  heading, z as text; grey when older than 1.5 s). `tcp_pose` is a 5 Hz node started by `web`.
+  Hover for coordinates, scroll to zoom, drag to pan, double-click or Fit to reset. Not drawn: the
+  arm links and planned trajectories. Markers in frames other than base_link/world are skipped
+  (counted in the map legend).
+- Choosing the pair: click a cable, then a port of the same type, then Confirm (map bar above the
+  legend) -> `/mission/select`. The scan then takes the detected cable nearest that point and
+  `observe_ports` the port nearest the chosen one; the choice lasts one cycle (cleared at
+  `return_home`); Clear drops it. Without a choice the mission picks as before (nearest cable, an
+  open port of its type: the leftmost one on the map, i.e. largest base_link y). Choices are refused
+for mismatched types, closed ports, ports too close to a closed one and plugged-in cables.
+- Re-checks: if the scan sees the chosen cable as another type, the close-up disagrees with the
+  scan, or the chosen port is now another type or closed, the stage stops (no retries, not a
+  failure) and the map asks to choose again; after Confirm the mission continues from `home` (cable
+  not gripped) or `observe_ports` (cable held). No disagreement, no stop. Topic `/mission/targets`
+  (JSON: selection, closed ports, conflict); `/task_status` has `choice` while waiting.
+- Closed ports (red cross): released into by the mission, or seen with a same-type cable head within
+  `closed_port_distance` (1 cm; paused while the gripper holds a plug, so the carried plug over its
+  target does not count). The mission never inserts into or picks a cable from a closed port, nor
+  uses a port within `closed_port_clearance` (0.075 m) of one: the gripper body spans about
+  +/-60 mm along the port row just above the box top while inserting (estimate from `gripper.yaml`;
+  with the 7-port RJ45 box at about 24 mm pitch only every fourth port is usable). Such ports are
+  greyed with a dashed red ring on the map. Closed ports survive stage retries, the next cable and
+  Continue; only Reset all opens them again. The geometric detector ignores the box area, so the vision rule needs
+  YOLO perception.
+- `rviz_view:=true` brings back the old RViz view: Xvfb `:99` + x11vnc + noVNC, page sessions start
+  RViz there (lighter `cablebot_dashboard.rviz`), and the map legend's RViz button opens it.
+- Ports: page 8000, rosbridge 9090, camera streams 8080, noVNC 6080 (launch arguments `port`,
+  `rosbridge_port`, `video_port`, `novnc_port`; the page takes the same names as URL query
+  parameters).
+- Add a panel: write a module in `src/cablebot_bringup/web/js/panels/` returning a `Panel`, and
+  place it in `web/js/main.js` (vital overlays or a Debugging group).
+
 ### Full mission on the real UR5e
 
 Nothing here has been run on the robot yet. In `config/local/bringup.yaml`, after measuring the plug and
@@ -216,9 +362,8 @@ scripts/cablebot.sh robot-on     # if the arm is not powered and running
 scripts/cablebot.sh real-run     # velocity_scale 0.1 unless you pass another value
 ```
 
-`real-run` refuses if any of those is missing and waits for the robot program. Type `RUN` to go home, check
-the printed cable and box positions against reality and RViz, then type `RUN` again: the rest runs without
-stopping. Ctrl-C sends `/motion/stop` first; the e-stop is still your real stop. For the first runs, step
+`real-run` refuses if any of those is missing and waits for the robot program, counts down 5 s, then
+runs the whole mission without stopping. Ctrl-C sends `/motion/stop` first; the e-stop is still your real stop. For the first runs, step
 instead, so you can inspect each stage:
 
 ```bash
@@ -472,11 +617,11 @@ scripts/cablebot.sh run
 To stop/reset:
 
 ```bash
-scripts/cablebot.sh stop   # request motion stop and gripper stop/cancellation
+scripts/cablebot.sh stop   # request motion stop and active gripper cancellation
 scripts/cablebot.sh reset  # reset sequence only, after the active call finishes
 ```
 
-Stop is a software request, not confirmation of a physical stop. Reset waits for stop-service replies and rearms the motion stop latch, if available; FSR control mode also rearms the gripper and requires new healthy telemetry. It does not move the arm, open the jaws or remove an attached collision object. Inspect actual state before restarting. After physically placing/releasing the cable, remove its held proxy explicitly (and update the world scene as needed):
+Stop is a software request, not confirmation of a physical stop. Reset waits for the stop-request acknowledgement and rearms the motion stop latch, if available. It does not move the arm, open the jaws or remove an attached collision object. Inspect actual state before restarting. After physically placing/releasing the cable, remove its held proxy explicitly (and update the world scene as needed):
 
 ```bash
 source scripts/env.sh
@@ -489,7 +634,9 @@ The underlying interfaces, useful without the wrapper, are:
 
 ```bash
 ros2 service call /mission/next std_srvs/srv/Trigger '{}'
-ros2 service call /mission/reset std_srvs/srv/Trigger '{}'
+ros2 service call /mission/reset std_srvs/srv/Trigger '{}'       # full: closed ports forgotten
+ros2 service call /mission/next_cable std_srvs/srv/Trigger '{}'  # after a finished cable: scan for the next
+ros2 service call /mission/continue std_srvs/srv/Trigger '{}'    # after a failure/stop: next cable from home
 ros2 service call /mission/stop std_srvs/srv/Trigger '{}'
 ros2 action send_goal /execute_task cablebot_interfaces/action/ExecuteTask \
   '{cable_ids: [], port_ids: []}' --feedback
@@ -542,60 +689,6 @@ scripts/cablebot.sh depth \
 
 Without the camera mount in the robot model, perception logs a missing TF and publishes nothing. Do not invent a transform to make it run: measure it (`docs/MOTION_PLANNING.md` section 3).
 
-### YOLO26 connector/port classification
-
-The model from `vision/yolo` is now included in staging. Enable it explicitly:
-
-```bash
-scripts/cablebot.sh pickup perception_backend:=yolo
-# Standalone perception, with the robot model/TF already running:
-scripts/cablebot.sh depth -p detection_backend:=yolo
-```
-
-These commands keep normal plan-only defaults. Select your real robot/camera and
-measured configuration separately; `perception_backend:=yolo` never enables motion.
-For a local YAML, set `bringup.ros__parameters.perception_backend: yolo`.
-`sim-run` / `sim-mission` keep `geometric` by default because their rendered images
-are not the model's training distribution. YOLO mode never substitutes an assumed
-connector type or geometric-only target when a learned match is missing.
-
-The ROS node retains the timestamped D435 TF, depth-derived box and geometric
-cable/port poses. YOLO provides classes and actual confidence, matched one-to-one
-against projected geometric grasp/port points. Unmatched/ambiguous boxes and
-explicit label/port-size class disagreements are withheld. Cable grasps also
-require local measured depth consistent with the calibrated pose. This preserves
-orientation/approach logic; a 2D box alone is never a motion target. Topics remain
-`/cable_pose`, `/port_box_pose` and `/port_pose` in `base_link`. Debug-image boxes
-are green for an accepted geometric pose, orange for a 2D-only detection.
-
-Torch runs in a separate process so its NumPy/OpenCV cannot replace Humble's
-system packages in `cv_bridge`. `yolo_python` defaults to `/usr/bin/python3`; the
-worker can use that interpreter's installed user-site Ultralytics while the ROS
-node remains under `PYTHONNOUSERSITE=1`. If dependencies are missing, install them
-in a separate **Python 3.10** environment and set the absolute interpreter path:
-
-```bash
-/usr/bin/python3 -m venv "$HOME/.venvs/cablebot-yolo"
-"$HOME/.venvs/cablebot-yolo/bin/python" -m pip install \
-  -r src/cablebot_perception/requirements-yolo.txt
-```
-
-Then set `cable_pose_estimator.ros__parameters.yolo_python` in your YAML to the
-absolute `/home/USER/.venvs/cablebot-yolo/bin/python` path (YAML does not expand
-shell variables). This worker environment needs no ROS packages. Startup errors
-are explicit; worker crashes/timeouts stop detection publication until restart,
-without falling back to geometric targets. Existing observations still expire
-under the mission's freshness checks.
-
-Other node parameters: `yolo_confidence: 0.5`, `yolo_image_size: 640`,
-`yolo_threads: 2`, `yolo_timeout: 2.0`, `yolo_startup_timeout: 30.0`,
-`yolo_depth_tolerance: 0.03` m, and `yolo_model_path: ''` (installed checkpoint).
-The model's recorded-image audit found good clear-view detections but serious
-rotation-dependent misses and connector/port confusion. Geometric agreement
-reduces unsupported poses but does not establish robust recognition. Train and
-validate rotated/oblique views, TCP accuracy and keyed heading before physical
-pickup. This integration is not calibration or hardware validation.
-
 ## 5. Gripper by itself
 
 Mock terminal:
@@ -615,82 +708,33 @@ ros2 topic echo /gripper_state
 
 Do not run this extra gripper server alongside the full mock launch, which already supplies one.
 
-### Teensy 4.1 USB serial with FSR
+### Teensy 4.1 USB serial
 
-The integrated end-effector implementation uses a pin-6 servo and a bare FSR on
-A0 (pin 14), with a 3.3 V / FSR / 10 kΩ divider. INA219 wiring, telemetry and
-current cutoffs are retired. Follow the [gripper bench guide](../firmware/teensy_gripper/README.md)
-for wiring, nominal angle/pulse mapping and measured contact-threshold setup.
-Firmware actuation remains disabled in staging (`ACTUATION_ENABLED=false`),
-startup HOME is disabled, and the contact threshold is unset. Measure the safe
-servo travel, enable actuation for bench trials, then calibrate and enable
-`FORCE_CONTACT_ENABLED` before using FSR CLOSE in the mission.
+The current reference hardware is Teensy 4.1, pin-6 SunFounder 20 kg servo, and an INA219 on pins 18/19 with 3.3 V logic and an external servo PSU. The [gripper bench guide](../firmware/teensy_gripper/README.md) documents wiring, firmware setup, high-level OPEN/CLOSE/HOME/STOP commands and continuous `/gripper/telemetry` readings. Your own Arduino code can implement the same JSON contract. The reference sketch defaults to actuation disabled until pulse positions, shunt scaling and electrical limits are verified.
 
-Start with passive acquisition (no ROS serial owner running):
+The legacy MOVE protocol below still requires measured jaw position and grip evidence; this servo/INA219 reference explicitly refuses it. High-level commands do not satisfy the mission's grip contract. Physical operation and Teensy compilation remain unverified.
 
-```bash
-/usr/bin/python3 firmware/test_gripper.py sensor --seconds 15 --csv /tmp/fsr-trial.csv
+Protocol: newline-delimited JSON, USB Serial, default 115200 baud:
+
+```json
+{"cmd":"MOVE","id":1,"width":0.04,"effort":10.0}
+{"id":1,"ok":true,"width":0.04,"object":false}
+{"cmd":"MOVE","id":2,"width":0.0,"effort":10.0}
+{"id":2,"ok":true,"width":0.015,"object":true}
+{"cmd":"STOP","id":2}
 ```
 
-The tool also supports explicit `servo` and `both` trials; those require
-`--rearm --command` and a safe measured `--angle-deg`. It sends STOP on exit.
-No measured jaw width or calibrated force is available. Contact at the jaw is
-not proof that the cable remains held, especially after PWM is detached.
+`width` is measured jaw separation in metres. `effort` needs a defined/calibrated hardware interpretation. `object=true` must mean measured retained-object contact, not simply an acknowledgement or motor stall. Errors return `{"id":N,"ok":false,"error":"reason"}`. Include matching request IDs; the host ignores unrelated lines, enforces a timeout, and requests STOP on failure/cancellation. Firmware must enforce its own limits, stop handling and timeout.
 
-After bench calibration and flashing matching firmware, start the serial host:
+After implementing and validating those details:
 
 ```bash
 scripts/cablebot.sh gripper-serial \
-  -p serial_device:=/dev/ttyACM0 -p use_fsr:=true \
-  -p command_enabled:=true -p require_force_contact:=true
-# In another sourced terminal, inspect telemetry before rearming:
-scripts/cablebot.sh gripper-telemetry
-scripts/cablebot.sh gripper-rearm
-scripts/cablebot.sh gripper-open
-scripts/cablebot.sh gripper-close
-scripts/cablebot.sh gripper-stop
+  -p serial_device:=/dev/ttyACM0 -p baud_rate:=115200 -p max_width:=0.05
+scripts/cablebot.sh grip 0.04 10.0
 ```
 
-The host selects FSR mode without arming. REARM is explicit. `use_fsr` is
-read-only until restart; `use_fsr:=false` permits bench-only open-loop operation
-with `require_force_contact:=false`. FSR mission mode rejects open-loop telemetry.
-Old INA219 firmware and old `use_ina219` / `require_current_contact` settings are
-incompatible. Rebuild interfaces and all consumers after updating.
-
-For integrated pickup, merge these sections into your local central YAML:
-
-```yaml
-bringup:
-  ros__parameters:
-    gripper_mode: serial
-    gripper_serial: /dev/ttyACM0
-mission_controller:
-  ros__parameters:
-    gripper_interface: control
-    gripper_telemetry_timeout: 1.0
-gripper_controller:
-  ros__parameters:
-    command_enabled: true
-    use_fsr: true
-    require_force_contact: true
-    open_angle_deg: 180.0  # nominal example; replace with measured safe angles
-    close_angle_deg: 0.0
-```
-
-This selects the FSR gripper without enabling robot execution or asserting
-calibration, payload or scene readiness. Keep the existing motion gates and
-validate those separately. Inspect telemetry and rearm before the first gripper
-stage. `/mission/reset` also waits for pending stop-service replies, rearms the
-FSR gripper and waits for new healthy telemetry before clearing the sequence.
-Stop, cancellation, timeouts and failed contact request both motion STOP and
-gripper STOP. A failed CLOSE never attaches the payload or advances to lift.
-Telemetry loss/fault during a gripper-dependent stage stops the mission; this is
-sensor-health monitoring, not continuous cable-retention monitoring.
-
-The default `gripper_interface: action` keeps existing mock and measured-width
-backends working. The FSR firmware deliberately rejects their `MOVE` command:
-servo angles and FSR readings cannot manufacture measured-width action feedback.
-No serial port is opened in `disabled` or `mock` mode.
+No serial port is opened in `disabled` or `mock` mode. The disabled mode is the node's default.
 
 ## 6. Path planning by itself
 
@@ -765,7 +809,7 @@ ros2 run cablebot_mission mission_controller --ros-args \
   -p open_width:=0.04 -p closed_width:=0.0
 ```
 
-Run `scripts/cablebot.sh next` once per stage. Inspect each pose and outcome. In action mode, the close stage requires successful action completion with measured object contact (`stalled=true` under this project's protocol). In FSR control mode, it requires a successful completed CLOSE with `contact_checked=true` and `force_contact_detected=true`, plus healthy FSR telemetry. Both modes require successful collision-scene attachment before lift; FSR contact does not establish retained grip. On any failure the mission requests stop and needs an explicit reset. Once the sequence is repeatable, use `scripts/cablebot.sh run` for the remaining stages.
+Run `scripts/cablebot.sh next` once per stage. Inspect each pose and outcome. The close stage requires successful action completion with measured object contact (`stalled=true` under this project's protocol) and a successful collision-scene attachment. On any failure the mission requests stop and needs an explicit reset. Once the sequence is repeatable, use `scripts/cablebot.sh run` for the remaining stages.
 
 The mission freezes the accepted box, port and grasp poses for the current trial. Keep the table, cable and fixture stationary between manually stepped stages; reset/re-observe if they move. Current transfer monitoring checks command results and initial grip evidence; continuous grip-loss/tension monitoring is a later addition.
 
@@ -799,16 +843,11 @@ source scripts/env.sh
 # Optional uncalibrated tool variant: append --stub
 /usr/bin/python3 tests/test_mock_mission.py
 /usr/bin/python3 tests/test_gripper_serial.py
-/usr/bin/python3 tests/test_yolo_perception.py # class/geometry, depth and ambiguity checks
-/usr/bin/python3 tests/test_yolo_worker.py # actual isolated model + protocol failures; optional deps
-/usr/bin/python3 tests/test_yolo_ros.py # run separately: synthetic RGB-D/TF, actual model, DDS domain 90
 /usr/bin/python3 tests/test_gripper_transport.py
-/usr/bin/python3 tests/test_gripper_calibration.py # passive/servo/combined PTY bench tests
-/usr/bin/python3 tests/test_fsr_mission.py # run separately: FSR PTY + mock motion, DDS domain 89
 /usr/bin/python3 tests/test_gripper_firmware_policy.py  # native policy, not Teensy compilation
 ```
 
-Unit tests cover stage progression, marker localisation, table projection, RGB-D classification/deprojection, invalid depth and ambiguity. The ROS integration test starts mock nodes only in ROS domain 87, checks all sixteen manual stages, a full action run, independent gripper control, injected motion failure, cancellation and missing observations. It shuts down its processes afterwards. The serial test uses a pseudo-terminal in ROS domain 88 to verify matching request IDs, open/close feedback and timeout/STOP behaviour without a Teensy. The FSR mission test uses a PTY gripper plus synthetic observations/motion to check all sixteen stages, missing/unchecked contact, stale telemetry, stop/cancel during CLOSE and reset/rearm. These tests do not validate physical calibration, actual MoveIt paths or Teensy firmware.
+Unit tests cover stage progression, marker localisation, table projection, RGB-D classification/deprojection, invalid depth and ambiguity. The ROS integration test starts mock nodes only in ROS domain 87, checks all fourteen manual stages, a full action run, independent gripper control, injected motion failure, cancellation and missing observations. It shuts down its processes afterwards. The serial test uses a pseudo-terminal in ROS domain 88 to verify matching request IDs, open/close feedback and timeout/STOP behaviour without a Teensy. These tests do not validate physical calibration, actual MoveIt paths or Teensy firmware.
 
 ## 10. Camera/perception data collection with rosbag
 
@@ -857,6 +896,12 @@ scripts/cablebot.sh record
 # scripts/cablebot.sh record "$PWD/recordings/labelled_connector_trial_01"
 ```
 
+To record only around the port check, run `scripts/cablebot.sh record-ports` beside the
+mission (`real-run`, `sim-run`, ...). It watches `/task_status`, starts the same recorder
+when the arm sets off for the port box (next stage `move_fixture`) and finalises the bag when
+the port check is over, one bag `recordings/port_check_<time>` per mission cycle, until Ctrl-C.
+At 640x480 and 30 Hz the raw images take roughly 55 MB/s (estimate), so check free disk first.
+
 Before creating a bag, the recorder waits up to 15 seconds for nonempty images
 on `/camera/camera/color/image_raw` and
 `/camera/camera/aligned_depth_to_color/image_raw`. It cancels if any stream is
@@ -865,7 +910,7 @@ missing; keep camera bringup running in a separate terminal with the same
 best-effort, volatile QoS to accept sensor-data publishers.
 
 The recorder selects camera RGB/depth/camera-info, the debug image, cable, box and port
-detections, markers, mission status, gripper state/FSR telemetry (if a gripper is running), TF and ROS logs. Missing
+detections, markers, mission status, gripper state/electrical telemetry (if a gripper is running), TF and ROS logs. Missing
 topics remain missing: recorder startup alone is not confirmation of camera
 capture. It discovers publishers appearing later and requests transient-local
 `/tf_static` history. Keep the recording short initially (10–20 seconds), then

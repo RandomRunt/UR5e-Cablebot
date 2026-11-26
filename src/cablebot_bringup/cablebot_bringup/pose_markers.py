@@ -80,10 +80,13 @@ class PoseMarkers(Node):
         body.position.z = msg.pose.position.z/2
         body.orientation = msg.pose.orientation
         height = max(float(msg.pose.position.z), 0.01)
+        # One marker per box: an id from its position on a 10 cm grid, so two boxes in view
+        # do not replace each other.
+        number = (int(round(msg.pose.position.x*10)) % 100)*100 + int(round(msg.pose.position.y*10)) % 100
         self.pub.publish(MarkerArray(markers=[
-            marker(msg.header, 'port_box', 0, Marker.CUBE, body, (float(msg.length), float(msg.width), height),
+            marker(msg.header, 'port_box', number, Marker.CUBE, body, (float(msg.length), float(msg.width), height),
                    (0.1, 0.8, 0.3, 0.45), self.lifetime),
-            marker(msg.header, 'port_box_label', 0, Marker.TEXT_VIEW_FACING, above(msg.pose, 0.05),
+            marker(msg.header, 'port_box_label', number, Marker.TEXT_VIEW_FACING, above(msg.pose, 0.05),
                    (0.0, 0.0, 0.018), (1.0, 1.0, 1.0, 1.0), self.lifetime, 'port_box\n%.0f%%' % (100*msg.confidence)),
         ]))
 
