@@ -33,6 +33,7 @@ from cablebot_interfaces.srv import GripperControl, MoveToNamed, MoveToPose, Sel
 from moveit_msgs.msg import CollisionObject, PlanningScene
 from moveit_msgs.srv import ApplyPlanningScene
 from shape_msgs.msg import SolidPrimitive
+from . import depth_reference
 from .geometry import make_pose, pick_tool_q, plug_tip_yaw, port_tcp_pose, q_multiply, q_normalise, q_rotate
 from .sequence import STEPS, Sequence
 from .targets import ChoiceConflict, NothingLeft, Targets, leftmost_key
@@ -59,6 +60,10 @@ class MissionController(Node):
                         observation_samples=3, cable_match_distance=0.06,
                         waypoint_height=0.18,       # m, TCP above the cable before the close-up
                         port_view_height=0.32,      # m, camera above the box top for the port check
+                        # refine_port: a second look with the camera straight above the chosen
+                        # port (camera height above the box top; 0 = port_view_height). A result
+                        # further than port_refine_max from the first one is not used.
+                        port_refine=True, port_refine_height=0.0, port_refine_max=0.012,
                         port_source='detection',    # or 'urdf' (fixed frames, port_frame_*)
                         gripper_interface='action', # or 'control' (/gripper/control OPEN/CLOSE)
                         update_planning_scene=True,
@@ -104,6 +109,9 @@ class MissionController(Node):
                         # m added to the port target away from the robot base, along whichever base
                         # axis (x or y) the port is further out on (not radially).
                         port_offset_outward=0.0,
+                        # Per plug type, added to the two above (the cable's close-up type decides).
+                        port_offset_usb_a=[0.0, 0.0], port_offset_rj45=[0.0, 0.0],
+                        port_offset_outward_usb_a=0.0, port_offset_outward_rj45=0.0,
                         # Insert from the robot side instead of the far side, per connector
                         # type, when the plug arrives the wrong way round (keying is not detected).
                         port_flip_usb_a=False, port_flip_rj45=False,
@@ -131,6 +139,18 @@ class MissionController(Node):
                         insertion_max_force=30.0,       # N: reported as excessive if the peak passes it
                         insertion_surface_depth=0.002,  # m: a stop this close to the opening = hit the box surface
                         insertion_seat_tolerance=0.003, # m: seated if it stops within this of insertion_depth
+                        insertion_min_depth_usb_a=0.0, insertion_min_depth_rj45=0.0,
+                        insertion_surface_force_usb_a=0.0, insertion_surface_force_rj45=0.0,   # N; 0 = the stop force
+                        # Depth camera at the insertion (depth_reference.py): each successful insertion
+                        # stores the depth reading; with insertion_depth_correct the next ones start
+                        # shifted along the camera's view by the difference from that history.
+                        insertion_depth_record=False, insertion_depth_correct=False,
+                        insertion_depth_topic='/camera/camera/aligned_depth_to_color/image_raw',
+                        insertion_depth_history='~/.ros/cablebot_insertion_depth.jsonl',
+                        insertion_depth_min_samples=3, insertion_depth_max_spread=0.0015,
+                        insertion_depth_max_correction=0.005,
+                          # m; 0 = general rules only
+                        insertion_search_fine_radius=0.004, insertion_search_coarse_step=0.001,  # configs: 2 mm, then 2 mm steps to 8 mm
                         insertion_search_extra=0.002,   # m: searched past insertion_depth for the seating stop
                         insertion_search_step=0.0015,   # m between sideways tries when the plug lands on the surface
                         insertion_search_radius=0.0045, # m: farthest sideways try from the target (0 = no search)
@@ -142,7 +162,9 @@ class MissionController(Node):
                         # closed_port_clearance: ports this close to a closed one are skipped (the
                         # gripper body spans +/-60.5 mm along the port row, ~5 mm above the box top
                         # when seated; + ~10 mm half plug boot + 5 mm margin; gripper.yaml model).
-                        closed_port_distance=0.01, port_match_distance=0.02, closed_port_clearance=0.075)
+                        closed_port_distance=0.01, port_match_distance=0.02, closed_port_clearance=0.075,
+                        # A box showing this many ports or more takes one plug only (0 = no such rule).
+                        single_use_box_ports=0)
         for key, value in defaults.items():
             self.declare_parameter(key, value)
         self.group = ReentrantCallbackGroup()
@@ -224,6 +246,7 @@ class MissionController(Node):
         self.create_service(Trigger, '/mission/reset', self.reset, callback_group=self.group)
         self.create_service(Trigger, '/mission/next_cable', self.next_cable, callback_group=self.group)
         self.create_service(Trigger, '/mission/continue', self.resume, callback_group=self.group)
+        self.create_service(Trigger, '/mission/home', self.home_now, callback_group=self.group)
         self.create_service(Trigger, '/mission/stop', self.stop_mission, callback_group=self.group)
         self.create_service(SelectTarget, '/mission/select', self.select_target, callback_group=self.group)
         self.targets_pub = self.create_publisher(String, '/mission/targets', 10)
@@ -279,8 +302,6 @@ class MissionController(Node):
                 if (self.conflict is None and STEPS.index('scan_workspace') < index < len(STEPS)):
                     response.message = ('This cycle already has its cable; choose after it completes, '
                                         'or reset the mission')
-                elif self.conflict and self.conflict['need'] == 'port' and request.port_type != self.connector_type:
-                    response.message = f'The gripper holds a {self.connector_type} cable: choose a {self.connector_type} port'
                 else:
                     try:
                         self.targets.select((request.cable_x, request.cable_y), request.cable_type,
@@ -300,6 +321,8 @@ class MissionController(Node):
                             self.conflict = None
         if response.success:
             self.get_logger().info(response.message)
+        else:
+            self.get_logger().warn('Choice refused: ' + response.message)
         self.publish_targets()
         self.publish_status()
         return response
@@ -379,17 +402,27 @@ class MissionController(Node):
         if near is None and selection:
             near = (selection['cable']['x'], selection['cable']['y'])   # the dashboard's choice
         position = lambda m: self.as_base(m.header, m.grasp_pose.position)
-        # Never a cable whose head is on a closed port (it is plugged in).
-        accept = lambda m: (not need or m.orientation_resolved) and not self.targets.cable_blocked(position(m)[:2])
+        known = lambda m: m.connector_type in ('usb_a', 'rj45')
+        # Never a cable whose head is on a closed port (it is plugged in). A cable without a
+        # recognised connector head (type unknown) only when the operator chose it on the map.
+        accept = lambda m: ((not need or m.orientation_resolved) and not self.targets.cable_blocked(position(m)[:2])
+                            and (known(m) or selection is not None))
         try:
             msg, x, y = self.observe('cable', self.connectors, position, after_ns, near, accept=accept)
         except RuntimeError:
+            if selection is None and any(self.fresh(m, after_ns) and not known(m) for m in list(self.connectors)):
+                raise RuntimeError('Cable type is unknown (no connector head recognised): choose the cable and its '
+                                   'port on the dashboard map, or label the plug')
             if need:
                 raise RuntimeError('No cable detection with the plug direction: the gripper is never '
                                    'lined up without it. Check the cable is fully visible on the table')
             raise
-        if msg.connector_type not in ('usb_a', 'rj45'):
-            raise RuntimeError('Cable type is unknown: label the plug or set default_connector_type')
+        self.cable_headless = not known(msg)
+        if not known(msg):
+            # Chosen by hand with a port: the pairing is taken as correct, so the cable is the port's type.
+            msg.connector_type = selection['port']['type']
+            self.get_logger().info(f'Chosen cable has no recognised connector head: taken as {msg.connector_type}, '
+                                   'the type of the chosen port')
         if msg.header.frame_id == self.param('frame'):
             msg.grasp_pose.position.x, msg.grasp_pose.position.y = x, y
         return msg
@@ -551,6 +584,78 @@ class MissionController(Node):
                 sites.append((xy[0], xy[1], kind))
         self.scan_ports = sites
 
+    def retire_box(self):
+        """After an insertion: a box with single_use_box_ports or more ports (the row of RJ45
+        ports) is used only once. Its other ports are closed (source 'box used'), so the next
+        cables go to another box; Reset all opens them again."""
+        least = int(self.param('single_use_box_ports'))
+        if least <= 0 or self.box is None:
+            return
+        radius = float(self.param('port_match_distance'))
+        sites = []
+        seen = [(x, y, kind) for x, y, kind in getattr(self, 'scan_ports', [])]
+        seen += [(m.pose.position.x, m.pose.position.y, m.connector_type) for m in list(self.ports)
+                 if self.fresh(m) and m.header.frame_id == self.param('frame')]
+        for x, y, kind in seen:
+            if self.on_box((x, y)) and not any(math.dist((x, y), s[:2]) <= radius for s in sites):
+                sites.append((x, y, kind))
+        if len(sites) < least:
+            return
+        with self.targets_lock:
+            closed = [s for s in sites if self.targets.mark_closed(s[:2], s[2], 'box used')]
+        b = self.box.pose.position
+        self.get_logger().info('Port box at (%.3f, %.3f) has %d ports: used once, its other %d port(s) are closed '
+                               'until Reset all' % (b.x, b.y, len(sites), len(closed)))
+
+    def go_home(self):
+        """Open the gripper (nothing is carried home), then move to the named home pose. Not used
+        for the rescans, which go home with the plug still held."""
+        try:
+            self.grip(self.param('open_width'))
+        except Exception as ex:
+            if self.cancel.is_set():
+                raise
+            self.get_logger().warn(f'Gripper not opened before going home: {ex}')
+        self.holding = False
+        self.call(self.named, MoveToNamed.Request(name='home', execute=True))
+
+    def home_now(self, request, response):
+        """/mission/home: open the gripper and go home now, outside the stages. A cable in
+        progress is abandoned (as Continue does): the next run starts again from home and the
+        scan; filled ports are kept."""
+        if not self.lock.acquire(blocking=False):
+            response.message = 'Mission busy: press Stop first and wait for the stage to end'
+            return response
+        try:
+            self.cancel.clear()
+            if self.stop_future is not None:
+                self.wait(self.stop_future, self.param('operation_timeout'))
+                self.stop_future = None
+            if self.rearm.service_is_ready():
+                self.call(self.rearm, Trigger.Request())
+            for client in (self.table_contact, self.payload, self.contact):
+                if client.service_is_ready():
+                    self.call(client, SetBool.Request(data=False))
+            self.go_home()
+            abandoned = self.sequence.failed or 0 < self.sequence.index < len(STEPS)
+            if abandoned:
+                self.sequence.resume()
+                self.forget_cable()
+                with self.targets_lock:
+                    self.targets.clear_selection()
+                    self.conflict = None
+                self.publish_targets()
+            response.success = True
+            response.message = 'At home, gripper open' + (
+                f'; the cable in progress was abandoned, next={self.sequence.next_step}' if abandoned else '')
+            self.get_logger().info(response.message)
+        except Exception as ex:
+            response.message = f'Home failed: {ex}'
+        finally:
+            self.lock.release()
+            self.publish_status()
+        return response
+
     def box_rejected(self, box):
         """True for a box whose close-up showed no open port for this cable."""
         return any(math.dist((box.pose.position.x, box.pose.position.y), xy) <= 0.05
@@ -700,36 +805,31 @@ class MissionController(Node):
         """The port to use, from the close-up of the box: its labels are the truth (nearer and
         sharper than the scan from home), each port being what most close-up frames call it.
 
-        A port chosen on the map is used when the close-up agrees it is the cable's type;
-        otherwise the nearest open port of the right type on this box. Without a choice: the
-        leftmost open one. No right port on this box although ports are seen: WrongPorts."""
+        A port chosen on the map is used whatever it is labelled (a manual choice is taken as
+        correct). Without a choice: the leftmost open port of the cable's type; none on this
+        box although ports are seen: WrongPorts."""
         position = lambda m: (m.pose.position.x, m.pose.position.y)
         kind = self.connector_type
         right = lambda m: (m.connector_type == kind and self.on_box(m) and self.targets.available(position(m))
                            and self.port_type_at(position(m), after_ns) == kind)
         selection = self.targets.selection
         found = None
-        key = leftmost_key
         if selection:
-            chosen = (selection['port']['x'], selection['port']['y'])
-            try:
-                msg, x, y = self.observe('chosen port', self.ports, position, after_ns, near=chosen)
-                seen = self.port_type_at((x, y), after_ns)
-            except RuntimeError:
-                msg, seen = None, None
-            if msg is not None and seen == kind:
-                if self.targets.is_closed((x, y)):
-                    raise ChoiceConflict('the chosen port is already closed', 'port')
-                if self.targets.too_close((x, y)):
-                    raise ChoiceConflict('the chosen port is too close to a filled port', 'port')
-                found = (msg, x, y)
-            else:
-                self.get_logger().warn('Close-up: the chosen port %s; looking for the nearest open %s port' % (
-                    'is not seen' if msg is None else f'is a {seen} port, the gripper holds a {kind} cable', kind))
-                key = lambda p: math.dist(p, chosen)
+            # Chosen on the map: that port, whatever the vision labels it (the operator's
+            # pairing is taken as correct). Only a filled or crowded port stops it.
+            found = self.observe('chosen port', self.ports, position, after_ns,
+                                 near=(selection['port']['x'], selection['port']['y']))
+            _, x, y = found
+            if self.targets.is_closed((x, y)):
+                raise ChoiceConflict('the chosen port is already closed', 'port')
+            if self.targets.too_close((x, y)):
+                raise ChoiceConflict('the chosen port is too close to a filled port', 'port')
+            seen = self.port_type_at((x, y), after_ns)
+            if seen != kind:
+                self.get_logger().warn(f'Chosen port is labelled {seen}, the cable {kind}: using the chosen port anyway')
         if found is None:
             try:
-                found = self.observe('free %s port' % kind, self.ports, position, after_ns, accept=right, key=key)
+                found = self.observe('free %s port' % kind, self.ports, position, after_ns, accept=right, key=leftmost_key)
             except RuntimeError:
                 if self.cancel.is_set():
                     raise
@@ -743,6 +843,63 @@ class MissionController(Node):
         self.port_detected = ((x, y), msg.connector_type)
         o = msg.pose.orientation
         return (x, y, msg.pose.position.z), q_normalise((o.x, o.y, o.z, o.w))
+
+    def set_port_target(self, detected, q):
+        """Insertion target = the detected port + port_offset + port_offset_outward, each the
+        general value plus the one for this plug type (port_offset_<type>, port_offset_outward_<type>)."""
+        self.port_raw = (tuple(float(v) for v in detected), q)
+        dx, dy = (float(v) for v in self.param('port_offset'))
+        x, y, z = self.port_raw[0]
+        outward = float(self.param('port_offset_outward'))
+        if self.connector_type in ('usb_a', 'rj45'):
+            ex, ey = (float(v) for v in self.param('port_offset_' + self.connector_type))
+            dx, dy = dx + ex, dy + ey
+            outward += float(self.param('port_offset_outward_' + self.connector_type))
+        if abs(x) >= abs(y):
+            dx += math.copysign(outward, x)
+        else:
+            dy += math.copysign(outward, y)
+        self.port = ((x + dx, y + dy, z), q)
+        self.get_logger().info('%s port at (%.4f, %.4f, %.3f), insertion target (%.4f, %.4f): %s offsets %+.1f, %+.1f mm '
+                               '(incl. %.1f mm outward along %s)' % (
+                                   self.connector_type, x, y, z, x + dx, y + dy, self.connector_type, 1000*dx, 1000*dy,
+                                   1000*outward, 'x' if abs(x) >= abs(y) else 'y'))
+
+    def refine_port(self):
+        """A second look with the D435 straight above the chosen port.
+
+        From above the box centre a port is seen at an angle, so an error in its depth (the
+        opening is a hole) or in the box height shifts it sideways; from straight above it
+        does not. Only x and y are replaced; height and direction stay from the box view. Any
+        problem here keeps the first estimate: this stage never fails the mission."""
+        raw = getattr(self, 'port_raw', None)
+        if not self.param('port_refine') or self.param('port_source') == 'urdf' or raw is None or self.box is None:
+            return
+        (x0, y0, z0), q = raw
+        try:
+            height = float(self.param('port_refine_height'))
+            self.move_to(self.above_box_pose(point=(x0, y0), view_height=height if height > 0.0 else None),
+                         cartesian=True)
+            time.sleep(0.4)
+            after = self.get_clock().now().nanoseconds
+            # The port nearest the first estimate, whatever it is labelled now.
+            msg, x, y = self.observe('port from straight above', self.ports,
+                                     lambda m: (m.pose.position.x, m.pose.position.y), after, near=(x0, y0))
+        except RuntimeError as ex:
+            if self.cancel.is_set():
+                raise
+            self.get_logger().warn(f'Port not refined from above ({ex}); keeping the box-view position')
+            return
+        moved = math.dist((x, y), (x0, y0))
+        if moved > float(self.param('port_refine_max')):
+            self.get_logger().warn('From straight above the nearest port is %.1f mm from the box-view position '
+                                   '(limit %.1f): not used' % (1000*moved, 1000*self.param('port_refine_max')))
+            return
+        self.get_logger().info('Port from straight above: (%.4f, %.4f), %+.1f, %+.1f mm from the box view'
+                               % (x, y, 1000*(x - x0), 1000*(y - y0)))
+        if self.port_detected:
+            self.port_detected = ((x, y), self.port_detected[1])
+        self.set_port_target((x, y, z0), q)
 
     def tcp_at_port(self, tip_height, q=None, shift=(0.0, 0.0)):
         """TCP pose with the plug tip tip_height above the port opening (shift: m in base x, y).
@@ -786,9 +943,12 @@ class MissionController(Node):
         tr, r = t.transform.translation, t.transform.rotation
         return (tr.x, tr.y, tr.z), q_normalise((r.x, r.y, r.z, r.w))
 
-    def above_box_pose(self):
-        """Waypoint 2: gripper orientation unchanged, D435 centred above the port box."""
+    def above_box_pose(self, point=None, view_height=None):
+        """Waypoint 2: gripper orientation unchanged, D435 centred above the port box (or above
+        `point`, an (x, y) on its top, at view_height above the top)."""
         p = self.box.pose.position
+        if point is not None:
+            p = type(p)(x=float(point[0]), y=float(point[1]), z=p.z)
         try:
             tcp, q = self.tcp_now()
             t = self.tf.lookup_transform(self.param('frame'), self.param('camera_frame'), rclpy.time.Time())
@@ -797,7 +957,7 @@ class MissionController(Node):
         except Exception:
             # No robot model publishing TF (the pure mock backend).
             offset, q = (0.0, 0.0, 0.0), tuple(self.param('tool_quaternion'))
-        height = p.z + self.param('port_view_height')
+        height = p.z + (view_height if view_height else self.param('port_view_height'))
         return self.stamped(make_pose((p.x - offset[0], p.y - offset[1], height - offset[2]), q))
 
     def above_cable_pose(self, height=None):
@@ -1063,6 +1223,14 @@ class MissionController(Node):
             specific = 0.0
         return specific if specific > 0.0 else float(self.param('insertion_stop_force'))
 
+    def surface_force(self):
+        """Stop force while the plug has not gone into an opening yet (N); 0 = the stop force."""
+        try:
+            value = float(self.param('insertion_surface_force_' + str(self.connector_type)))
+        except Exception:
+            value = 0.0
+        return value if value > 0.0 else self.stop_force()
+
     def monitor_insertion(self, f):
         push = self.vertical_force(f) - self.insert_baseline
         self.insert_peak = max(self.insert_peak, push)
@@ -1074,7 +1242,15 @@ class MissionController(Node):
             depth = float('nan')
         if self.insert_first is None and push > float(self.param('insertion_contact_force')):
             self.insert_first = depth
-        if push > self.stop_force():
+        # On a solid surface (a missed port) the push only bends the gripper: stop at the lower
+        # surface force until the plug has moved insertion_entry_travel past the first
+        # resistance, i.e. is in an opening; the full stop force (seating, latch) applies from there.
+        limit = self.stop_force()
+        inside = (self.insert_first is not None and math.isfinite(depth) and math.isfinite(self.insert_first)
+                  and depth - self.insert_first >= float(self.param('insertion_entry_travel')))
+        if not inside:
+            limit = min(limit, self.surface_force())
+        if push > limit:
             self.insert_stop = depth
             self.stop.call_async(Trigger.Request())
 
@@ -1135,13 +1311,20 @@ class MissionController(Node):
         return self.insert_stop, self.insert_first, self.insert_peak
 
     def search_points(self):
-        """Sideways shifts (m, base x/y) on a grid within insertion_search_radius, nearest first."""
+        """Sideways shifts (m, base x/y) for the port search, nearest first: a fine grid
+        (insertion_search_step) out to insertion_search_fine_radius, then a coarser one
+        (insertion_search_coarse_step) out to insertion_search_radius, so a wide area is
+        covered without pressing at every millimetre."""
         step, radius = self.param('insertion_search_step'), self.param('insertion_search_radius')
         if step <= 0.0 or radius <= 0.0:
             return []
-        n = int(radius/step)
-        points = [(i*step, j*step) for i in range(-n, n + 1) for j in range(-n, n + 1)
-                  if (i or j) and math.hypot(i*step, j*step) <= radius + 1e-9]
+        coarse = max(step, float(self.param('insertion_search_coarse_step')))
+        fine_radius = min(radius, max(0.0, float(self.param('insertion_search_fine_radius'))))
+        def grid(spacing, inner, outer):
+            n = int(outer/spacing + 1e-9)
+            return [(i*spacing, j*spacing) for i in range(-n, n + 1) for j in range(-n, n + 1)
+                    if inner + 1e-9 < math.hypot(i*spacing, j*spacing) <= outer + 1e-9]
+        points = grid(step, 0.0, fine_radius) + grid(coarse, fine_radius, radius)
         return sorted(points, key=lambda p: (math.hypot(*p), math.atan2(p[1], p[0])))
 
     def force_insert(self):
@@ -1161,10 +1344,12 @@ class MissionController(Node):
             raise RuntimeError(f'No tool0 transform for the force check: {ex}')
         self.insert_q = q_normalise((r.x, r.y, r.z, r.w))
         self.insert_opening = opening
-        self.get_logger().info('%s insertion: stop force %.0f N' % (self.connector_type, self.stop_force()))
+        self.get_logger().info('%s insertion: stop force %.0f N (%.0f N until the plug is in an opening)' % (
+            self.connector_type, self.stop_force(), self.surface_force()))
         depth, tolerance = self.param('insertion_depth'), self.param('insertion_seat_tolerance')
         mm = lambda v: 1000.0*v if v is not None and math.isfinite(v) else float('nan')
         learned = getattr(self, 'learned_shift', (0.0, 0.0))
+        learned = self.depth_start_shift(learned)
         extra = self.param('insertion_search_extra')
         # From align height (with a learned shift, first across at that height), down past the
         # expected seat by insertion_first_reach: the real tip height is not measured.
@@ -1172,6 +1357,13 @@ class MissionController(Node):
         stop, first, peak = self.probe(learned, reach,
                                        None if learned == (0.0, 0.0) else -self.param('align_height'))
         entry = self.param('insertion_entry_travel')
+        # Per plug type: the least depth that counts as inserted (RJ45: its latch only holds
+        # when the plug is fully home). 0 = the general rules only.
+        try:
+            least = max(0.0, float(self.param('insertion_min_depth_' + str(self.connector_type))))
+        except Exception:
+            least = 0.0
+        entry = max(entry, least)
         detail = lambda: 'peak %.1f N, first resistance at %s mm' % (
             self.insert_peak, '%.1f' % mm(self.insert_first) if self.insert_first is not None else 'none')
         problem = None
@@ -1200,6 +1392,7 @@ class MissionController(Node):
                                    'searching around the target' % (mm(stop), detail()))
             above = self.insert_surface - 0.002     # tip 2 mm above the surface
             previous = learned
+            deepest = 0.0   # deepest force stop below the surface in the search
             for shift in self.search_points():
                 if self.cancel.is_set():
                     raise RuntimeError('Stopped during the port search')
@@ -1209,18 +1402,24 @@ class MissionController(Node):
                              velocity_scale=self.param('insertion_velocity_scale')*3)
                 previous = total
                 stop, first, peak = self.probe(total, self.insert_surface + depth + extra, above)
+                if stop is not None and math.isfinite(stop):
+                    deepest = max(deepest, stop - self.insert_surface)
                 if stop is None:
                     gone = depth + self.param('insertion_search_extra')
                     self.finish_insert(total, 'went %.1f mm below the surface without the stop force (%s): '
                                        'in the opening' % (mm(gone), detail()))
                     return
-                if math.isfinite(stop) and stop - self.insert_surface >= depth - tolerance:
+                if math.isfinite(stop) and stop - self.insert_surface >= max(depth - tolerance, least):
                     self.finish_insert(total, 'stopped %.1f mm below the box surface, expected %.1f +/- %.1f mm '
                                        '(%s)' % (mm(stop - self.insert_surface), mm(depth), mm(tolerance), detail()))
                     return
             problem = ('Plug did not drop into the port anywhere within %.1f mm of the target (%d tries; last: %s). '
                        'Check port_offset and the plug orientation (keying)'
                        % (mm(self.param('insertion_search_radius')), len(self.search_points()) + 1, detail()))
+            if least > 0.0 and deepest >= 0.003:
+                problem = ('Plug went at most %.1f mm below the box surface, less than the %.1f mm a %s plug needs: '
+                           'not inserted (%d tries; last: %s)' % (mm(deepest), mm(least), self.connector_type,
+                                                                 len(self.search_points()) + 1, detail()))
         self.get_logger().error('Insertion check failed: ' + problem + '; lifting the plug out')
         try:
             self.move_to(self.tcp_at_port(self.param('align_height')), cartesian=True,
@@ -1240,6 +1439,113 @@ class MissionController(Node):
             text += ('; found %+.1f, %+.1f mm from the target: set port_offset: [%.4f, %.4f] to start there'
                      % (1000*shift[0], 1000*shift[1], offset[0] + shift[0], offset[1] + shift[1]))
         self.get_logger().info('Inserted (force check): ' + text)
+        self.depth_store(shift)
+
+    # --- depth camera at the insertion (depth_reference.py) ------------------------------
+    def depth_open(self):
+        """Listen to the depth image for the insert stage only (it is a heavy topic)."""
+        self.depth_image = None
+        self.depth_pre = None
+        self.depth_sub = None
+        if not (self.param('insertion_depth_record') or self.param('insertion_depth_correct')):
+            return
+        from rclpy.qos import qos_profile_sensor_data
+        from sensor_msgs.msg import Image
+        def keep(msg):
+            self.depth_image = (time.monotonic(), msg)
+        self.depth_sub = self.create_subscription(Image, self.param('insertion_depth_topic'), keep,
+                                                  qos_profile_sensor_data, callback_group=self.group)
+
+    def depth_close(self):
+        if getattr(self, 'depth_sub', None) is not None:
+            self.destroy_subscription(self.depth_sub)
+        self.depth_sub = self.depth_image = None
+
+    def depth_read(self, wait=3.0):
+        """Signature of a depth image taken from now on (the arm is still), with the camera's
+        viewing direction in the mission frame; None without an image."""
+        if getattr(self, 'depth_sub', None) is None:
+            return None
+        start = time.monotonic()
+        while time.monotonic() - start < wait and not self.cancel.is_set():
+            image = self.depth_image
+            if image is not None and image[0] > start + 0.15:   # taken after the arm stopped
+                msg = image[1]
+                try:
+                    reading = depth_reference.signature(depth_reference.decode(
+                        msg.encoding, msg.height, msg.width, msg.step, msg.data, bool(msg.is_bigendian)))
+                    r = self.tf.lookup_transform(self.param('frame'), msg.header.frame_id,
+                                                 rclpy.time.Time()).transform.rotation
+                    axis = q_rotate(q_normalise((r.x, r.y, r.z, r.w)), (0.0, 0.0, 1.0))
+                    reading['axis'] = [round(float(v), 3) for v in axis]
+                    return reading
+                except Exception as ex:
+                    self.get_logger().warn(f'Depth reading not usable: {ex}')
+                    return None
+            time.sleep(0.03)
+        self.get_logger().warn('No depth image on %s: insertion depth not read' % self.param('insertion_depth_topic'))
+        return None
+
+    def depth_start_shift(self, learned):
+        """Before the first press, at align height above the target: read the depth, compare it
+        with the history of successful insertions and, when allowed, start shifted along the
+        camera's view by the difference. Returns the sideways shift (m, base x/y) to start at."""
+        self.depth_pre = pre = self.depth_read()
+        if pre is None:
+            return learned
+        history = depth_reference.History(self.param('insertion_depth_history'))
+        side = getattr(self, 'insert_side', 'unknown')
+        reference, spread, count = history.reference(self.connector_type, side)
+        value, reason = depth_reference.correction(
+            pre['centre'], reference, spread, count, int(self.param('insertion_depth_min_samples')),
+            float(self.param('insertion_depth_max_spread')), float(self.param('insertion_depth_max_correction')))
+        text = 'Depth before the press: %s (%.0f%% valid)' % (
+            'none' if pre['centre'] is None else '%.1f mm' % (1000*pre['centre']), 100*pre['valid'])
+        if reference is not None:
+            text += '; %d successful %s insertion(s) from the %s side read %.1f +/- %.1f mm' % (
+                count, self.connector_type, side, 1000*reference, 1000*spread)
+        ax, ay, az = pre['axis']
+        flat = math.hypot(ax, ay)
+        if value is None:
+            self.get_logger().info(f'{text}; no correction ({reason})')
+            return learned
+        if not self.param('insertion_depth_correct'):
+            self.get_logger().info('%s; the difference is %+.1f mm along the camera view (insertion_depth_correct is '
+                                   'off: not applied)' % (text, 1000*value))
+            return learned
+        if flat < 0.8:
+            self.get_logger().info(f'{text}; no correction (the camera does not look sideways here: axis {pre["axis"]})')
+            return learned
+        ux, uy = ax/flat, ay/flat
+        # Along the view: the depth difference. Across it: what the search learnt before.
+        across = learned[0]*(-uy) + learned[1]*ux
+        shift = (value*ux + across*(-uy), value*uy + across*ux)
+        self.get_logger().info('%s; starting %+.1f, %+.1f mm from the target (%.1f mm along the camera view)' % (
+            text, 1000*shift[0], 1000*shift[1], 1000*value))
+        return shift
+
+    def depth_store(self, shift):
+        """After a successful insertion, with the plug in the port: store what the camera reads."""
+        if getattr(self, 'depth_sub', None) is None or not self.param('insertion_depth_record'):
+            return
+        seated = self.depth_read()
+        if seated is None:
+            return
+        record = dict(type=self.connector_type, side=getattr(self, 'insert_side', 'unknown'),
+                      seated=seated, before=self.depth_pre,
+                      found_shift=[round(float(v), 4) for v in shift])
+        try:
+            if self.port is not None:
+                record['port'] = [round(float(v), 4) for v in self.port[0]]
+            if self.box is not None:
+                o = self.box.pose.orientation
+                record['box_yaw_deg'] = round(math.degrees(2*math.atan2(o.z, o.w)), 1)
+            depth_reference.History(self.param('insertion_depth_history')).append(record)
+            self.get_logger().info('Depth with the plug in the port: %s (%.0f%% valid); stored in %s' % (
+                'none' if seated['centre'] is None else '%.1f mm' % (1000*seated['centre']), 100*seated['valid'],
+                self.param('insertion_depth_history')))
+        except Exception as ex:
+            self.get_logger().warn(f'Insertion depth not stored: {ex}')
 
     def descend_to_contact(self):
         """Straight down until the finger tips touch the table, stop there (optional back-off) and grip."""
@@ -1315,7 +1621,7 @@ class MissionController(Node):
             return 'complete: cable inserted and released; robot at home'
         if stage == 'home':
             if self.param('start_home'):
-                self.call(self.named, MoveToNamed.Request(name='home', execute=True))
+                self.go_home()
             wait = float(self.param('home_wait'))
             if wait > 0.0:
                 self.get_logger().info('At home: waiting %.0f s before the scan' % wait)
@@ -1333,10 +1639,6 @@ class MissionController(Node):
                 msg = self.scan_for_cable()
             except NothingLeft as ex:
                 return self.end_of_cables(ex)
-            selection = self.targets.selection
-            if selection and msg.connector_type != selection['cable']['type']:
-                raise ChoiceConflict(f"the chosen cable now looks like {msg.connector_type} "
-                                     f"(chosen as {selection['cable']['type']})", 'cable')
             self.rescans_done = 0   # new cable: box rescans count from zero
             self.rejected_boxes = []
             self.remember_scan_ports()
@@ -1352,12 +1654,15 @@ class MissionController(Node):
             # Close-up: much better position and direction than the view from home.
             g = self.grasp.pose.position
             msg = self.observe_cable(self.depth_after_ns, near=(g.x, g.y), need_direction=False)
+            if getattr(self, 'cable_headless', False):
+                # Chosen cable, and the close-up still shows no connector head: not picked up.
+                self.get_logger().warn('Close-up: no connector head on the chosen cable; going back home')
+                self.go_home()
+                raise ChoiceConflict('the close-up found no connector head on the chosen cable; the robot went '
+                                     'back home', 'cable')
             if msg.connector_type != self.connector_type:
-                # The close-up is the source of truth for the type (nearer, sharper view).
-                selection = self.targets.selection
-                if selection and msg.connector_type != selection['port']['type']:
-                    raise ChoiceConflict(f'the close-up sees a {msg.connector_type} cable; the chosen port is '
-                                         f"{selection['port']['type']}", 'cable')
+                # The close-up is the source of truth for the type (nearer, sharper view). A
+                # pair chosen on the map is kept whatever the labels say.
                 self.get_logger().warn(f'Close-up sees a {msg.connector_type} cable (the scan saw '
                                        f'{self.connector_type}): using {msg.connector_type}')
             o = self.grasp.pose.orientation
@@ -1414,17 +1719,9 @@ class MissionController(Node):
                     self.box_candidates[self.box_index] = self.box
                 self.update_scene(self.box)
                 self.port = self.detected_port(self.depth_after_ns)
-            dx, dy = (float(v) for v in self.param('port_offset'))
-            x, y, z = self.port[0]
-            outward = float(self.param('port_offset_outward'))
-            if abs(x) >= abs(y):
-                dx += math.copysign(outward, x)
-            else:
-                dy += math.copysign(outward, y)
-            self.port = ((x + dx, y + dy, z), self.port[1])
-            self.get_logger().info('%s port at (%.3f, %.3f, %.3f), insertion target (%.3f, %.3f) with port_offset '
-                                   'and %.1f mm outward along %s' % (self.connector_type, x, y, z, x + dx, y + dy,
-                                                                    1000*outward, 'x' if abs(x) >= abs(y) else 'y'))
+            self.set_port_target(self.port[0], self.port[1])
+        elif stage == 'refine_port':
+            self.refine_port()
         elif stage == 'move_insert':
             # Turn the gripper once, high above the port; the rest is straight down. Tried in
             # order, each tested plan-only first so a blocked one never starts moving:
@@ -1456,6 +1753,7 @@ class MissionController(Node):
                 self.used_clearance = clearance
                 self.straight_checked = line
                 side = 'far' if (k == 0) != bool(self.param('port_flip_' + self.connector_type)) else 'robot'
+                self.insert_side = side
                 self.get_logger().info('Inserting %s from the %s side%s; %s' % (
                     self.connector_type, side, '' if k == 0 else ' (preferred side unreachable: PLUG TURNED 180 DEG)',
                     'staging %.0f mm above, straight descent checked' % (1000*clearance) if line
@@ -1480,6 +1778,7 @@ class MissionController(Node):
             self.call(self.contact, SetBool.Request(data=True))
             self.seated = self.tcp_at_port(-self.param('insertion_depth'))
             try:
+                self.depth_open()
                 if self.param('insertion_force_check'):
                     self.force_insert()
                 else:
@@ -1488,12 +1787,15 @@ class MissionController(Node):
             except Exception:
                 self.contact.call_async(SetBool.Request(data=False))
                 raise
+            finally:
+                self.depth_close()
         elif stage == 'release':
             self.grip(self.param('open_width'))
             self.holding = False
             if self.port_detected:
                 with self.targets_lock:
                     self.targets.mark_closed(self.port_detected[0], self.port_detected[1], 'inserted')
+                self.retire_box()
                 self.publish_targets()
             self.call(self.payload, SetBool.Request(data=False))
             self.call(self.contact, SetBool.Request(data=False))
@@ -1712,6 +2014,7 @@ class MissionController(Node):
         """Per-cable state; the scene box and closed ports stay."""
         self.cable_scan = self.port = self.grasp = self.seated = self.connector_type = None
         self.port_detected = None
+        self.port_raw = None
         self.rescans_done = 0
         self.rejected_boxes = []
 

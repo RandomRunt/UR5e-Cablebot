@@ -14,7 +14,7 @@ export const config = {
 // Mission stages, in order. Must match STEPS in cablebot_mission/sequence.py.
 export const MISSION_STEPS = [
   'home', 'scan_workspace', 'move_cable', 'observe_depth', 'open_gripper', 'approach',
-  'close_gripper', 'lift', 'move_fixture', 'observe_ports', 'move_insert', 'pre_insert',
+  'close_gripper', 'lift', 'move_fixture', 'observe_ports', 'refine_port', 'move_insert', 'pre_insert',
   'insert', 'release', 'retreat', 'return_home',
 ];
 

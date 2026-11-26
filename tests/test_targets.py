@@ -10,10 +10,14 @@ from cablebot_mission.targets import ChoiceConflict, NothingLeft, Targets, leftm
 
 
 class TargetsTest(unittest.TestCase):
-    def test_selection_types_must_match(self):
+    def test_selection_is_accepted_whatever_the_labels(self):
         t = Targets()
+        t.select((0.3, 0.2), 'usb_a', (0.5, 0.3), 'rj45')   # the operator's pairing wins over the labels
+        self.assertEqual((t.selection['cable']['type'], t.selection['port']['type']), ('usb_a', 'rj45'))
         with self.assertRaises(ValueError):
-            t.select((0.3, 0.2), 'usb_a', (0.5, 0.3), 'rj45')
+            t.select((0.3, 0.2), 'usb_a', (0.5, 0.3), 'hdmi')
+        t.select((0.3, 0.2), 'unknown', (0.5, 0.3), 'rj45')   # a cable with no connector head found
+        self.assertEqual(t.selection['cable']['type'], 'unknown')
         t.select((0.3, 0.2), 'usb_a', (0.5, 0.3), 'usb_a')
         self.assertEqual(t.selection['port']['type'], 'usb_a')
         t.clear_selection()

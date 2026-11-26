@@ -28,7 +28,7 @@ cameras.append(
 const mission = document.getElementById('mission');
 mission.append(missionPanel(ros, session).element);
 // Fitted into the part of the screen the camera and mission overlays leave free.
-workspaceView(ros, document.getElementById('workspace-layer'), { avoid: [cameras, mission] });
+workspaceView(ros, document.getElementById('workspace-layer'), { avoid: [cameras, mission], session });
 
 // Debugging, below the vital area.
 const debug = document.getElementById('debug-groups');

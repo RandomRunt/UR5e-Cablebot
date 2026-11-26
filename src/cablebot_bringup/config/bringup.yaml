@@ -83,6 +83,9 @@ mission_controller:
     waypoint_height: 0.18         # m, TCP above the cable for the close-up; higher makes the upper arm reach the side wall
     waypoint_min_height: 0.12     # m; lower waypoints tried (0.03 steps) when the full height needs a wrist flip
     port_view_height: 0.32        # m, camera above the box top for the port check
+    port_refine: true             # refine_port stage: a second look with the camera straight above the chosen port
+    port_refine_height: 0.0       # m, camera above the box top for that look; 0 = port_view_height
+    port_refine_max: 0.012        # m: a refined position further than this from the box view is not used
     port_source: detection        # detection or urdf (fixed frames below)
     gripper_interface: action     # action (measured width) or control (Teensy OPEN/CLOSE)
     start_home: true
@@ -96,12 +99,17 @@ mission_controller:
     closed_port_distance: 0.01    # m; a fresh same-type cable head this close to a port closes it (dashboard red cross)
     port_match_distance: 0.02     # m; detections this close are the same port (closed list, dashboard choice)
     closed_port_clearance: 0.075  # m; ports this close to a closed one are skipped (gripper body +/-60.5 mm along the row + plug + margin; estimate)
+    single_use_box_ports: 3       # a box showing this many ports or more (the 7-port RJ45 row) takes one plug only; 0 = off
     scan_fallback_offsets: [0.0, 0.0, -0.10, -0.15, 0.0, -0.10]  # nothing seen from home: look again 10 cm lower, then also 15 cm toward the robot (dx, dy, dz per pose)
     retry_delay: 1.0              # s between attempts
     port_frame_usb_a: port_usb_a
     port_frame_rj45: port_rj45
     port_offset: [0.0, 0.0]     # m, base_link x/y added to the port target: measured tip-to-opening gap
     port_offset_outward: 0.0  # m added away from the robot base along the base axis (x or y) the port is further out on
+    port_offset_usb_a: [0.0, 0.0]        # USB-A: no offset (user, 2026-11-26)
+    port_offset_outward_usb_a: 0.0
+    port_offset_rj45: [0.0, 0.0]      # RJ45, added to the general values
+    port_offset_outward_rj45: 0.0
     port_flip_usb_a: false       # true: insert from the robot side (plug arrived the wrong way round)
     port_flip_rj45: false
     port_reverse_fallback: true   # far side first; robot side only if the far side is out of reach (plug arrives turned 180 deg)
@@ -116,13 +124,25 @@ mission_controller:
     insertion_stop_force: 25.0      # N push-back: stop (seated, or hit something); used when no per-type value
     insertion_stop_force_usb_a: 25.0  # N for USB-A (was 15; 2026-11-26: released before fully in)
     insertion_stop_force_rj45: 35.0   # N for RJ45 (was 25; 2026-11-26: 19 N peak without the latch clicking)
+    insertion_surface_force_usb_a: 20.0  # N: stop force until the plug has moved insertion_entry_travel past the first resistance (a miss only bends the gripper)
+    insertion_surface_force_rj45: 28.0   # N: same for RJ45; the full stop force above applies once the plug is in an opening
     insertion_contact_force: 2.0    # N: first resistance, logged
     insertion_max_force: 50.0       # N: peak above this is reported
     insertion_surface_depth: 0.002  # m: stop this close to the opening = plug on the box surface, not in the port
     insertion_seat_tolerance: 0.003 # m: seated if the stop is within this of insertion_depth
+    insertion_min_depth_rj45: 0.010  # m: an RJ45 counts as inserted only this far in (2026-11-26: a 7.9 mm stop was accepted, not latched)
+    insertion_min_depth_usb_a: 0.0   # m: 0 = the general rules (entry travel / seat tolerance)
     insertion_search_extra: 0.010   # m pressed past insertion_depth looking for the stop force (0.002, then 0.005: the press ended first); still cut to what the collision model allows
+    insertion_depth_record: true     # store the D435 depth reading at every successful insertion (history file below)
+    insertion_depth_correct: false   # start the press shifted along the camera view by (reading - history). Switch on once the log shows the history repeats
+    insertion_depth_history: '~/.ros/cablebot_insertion_depth.jsonl'
+    insertion_depth_min_samples: 3   # successful insertions of the same plug type and side needed before a correction
+    insertion_depth_max_spread: 0.0015     # m: history must repeat within this, else no correction
+    insertion_depth_max_correction: 0.005  # m: larger differences are not applied
     insertion_search_step: 0.001   # m between sideways tries when the plug lands on the box surface
-    insertion_search_radius: 0.004 # m: farthest sideways try from the target (0 = no search)
+    insertion_search_radius: 0.008 # m: farthest sideways try from the target (0 = no search); was 0.004
+    insertion_search_fine_radius: 0.002  # m: inside this the tries are insertion_search_step (1 mm) apart
+    insertion_search_coarse_step: 0.002  # m between tries from there out to insertion_search_radius (56 tries in all)
     insertion_first_reach: 0.010   # m: first press goes this much past the expected seat (tip height not measured)
     insertion_entry_travel: 0.006  # m moved after the first resistance = went into the opening (real surface: USB-A 0.8 mm, RJ45 latch 4.2 mm)
     retreat_height: 0.03          # m, straight up after release

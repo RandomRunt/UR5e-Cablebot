@@ -20,7 +20,7 @@ from std_msgs.msg import String
 ROOT = Path(__file__).resolve().parent.parent
 # Recording runs while the mission's NEXT stage is one of these: the move to the box (so the
 # recorder is already running when the arm arrives) and the port check with its retries.
-STAGES = ('move_fixture', 'observe_ports')
+STAGES = ('move_fixture', 'observe_ports', 'refine_port')
 
 
 def main():

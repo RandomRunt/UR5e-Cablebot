@@ -228,14 +228,28 @@ class CablePoseEstimator(Node):
         """The depth-detected box under a point (any of several boxes; None if the point is on
         none), or without depth boxes one estimated from the two port types seen together."""
         scene = self.recent_scene()
+        memory = getattr(self, 'box_memory', [])
         if scene is not None and scene.get('boxes'):
             for box in scene['boxes']:
                 if xy is not None:
                     lx, ly = to_local(np.array((xy[0], xy[1])), box['center'], box['yaw'])
                     if abs(lx) > box['size'][0]/2 + 0.03 or abs(ly) > box['size'][1]/2 + 0.03:
                         continue
-                return dict(center=tuple(box['center']), yaw=box['yaw'], top=box['top'], size=box['size'],
-                            confidence=box['confidence'])
+                found = dict(center=tuple(box['center']), yaw=box['yaw'], top=box['top'], size=box['size'],
+                             confidence=box['confidence'])
+                # Remember it: with the camera straight above one port the box is partly out of
+                # view and not detected, but it has not moved.
+                memory = [(t, m) for t, m in memory if math.dist(m['center'], found['center']) > 0.05]
+                self.box_memory = memory + [(self.now_s(), found)]
+                return found
+        if xy is not None:
+            for t, box in reversed(memory):
+                if self.now_s() - t > 20.0:
+                    continue
+                lx, ly = to_local(np.array((xy[0], xy[1])), box['center'], box['yaw'])
+                if abs(lx) <= box['size'][0]/2 + 0.03 and abs(ly) <= box['size'][1]/2 + 0.03:
+                    return box
+        if scene is not None and scene.get('boxes'):
             return None
         age = float(self.get_parameter('yolo_max_age').value)
         ports = [xyz for t, xyz in self.recent_ports.values() if self.now_s() - t <= age]
@@ -364,10 +378,20 @@ class CablePoseEstimator(Node):
                 pose.position.x, pose.position.y, pose.position.z = float(cable['grasp'][0]), float(cable['grasp'][1]), float(cable['z'])
                 o = pose.orientation
                 o.x, o.y, o.z, o.w = yaw_quaternion(cable['yaw'])
-            fallback = (self.yolo and index == 0 and self.get_parameter('geometric_cable_fallback').value
-                        and self.now_s() - self.last_yolo_cable > float(self.get_parameter('yolo_max_age').value))
+            # YOLO mode: a cable whose plug YOLO has not reported lately (no connector head found)
+            # is still published from the geometry, so it can be chosen on the dashboard map.
+            # "Lately" = within 2 s anywhere along this cable's outline.
+            fallback = False
+            if self.yolo and self.get_parameter('geometric_cable_fallback').value:
+                window = max(2.0, float(self.get_parameter('yolo_max_age').value))
+                outline_xy = np.asarray(cable['outline'], dtype=float)[:, :2]
+                fallback = not any(
+                    self.now_s() - t <= window
+                    and float(np.min(np.linalg.norm(outline_xy - np.array(xy), axis=1))) <= 0.05
+                    for t, xy, kind in self.yolo_cable_types)
             if fallback:
-                # YOLO missed the plug: the type YOLO last gave near here (10 s), else the default.
+                # The type YOLO last gave near here (10 s), else 'unknown' (the mission only takes
+                # an unknown cable when the operator chose it together with a port).
                 recent = [kind for t, xy, kind in self.yolo_cable_types
                           if self.now_s() - t < 10.0 and math.dist(xy, cable['grasp']) < 0.05]
                 if recent:

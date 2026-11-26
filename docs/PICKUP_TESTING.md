@@ -148,6 +148,11 @@ with the plug, scans again and goes to the nearest other box with a right port
 (`... home and scan for the nearest usb_a port (1/2)`, counted in `box_rescans`); with no such box it
 fails with that reason.
 
+One plug per multi-port box (`single_use_box_ports: 3`): after an insertion into a box that shows
+three or more ports (the row of seven RJ45 ports), all its other ports are closed (`box used`,
+crossed out on the map) and later cables go to another box. A box with fewer ports (one USB-A, one
+RJ45) keeps its other port open. `Reset all` opens everything again; 0 switches the rule off.
+
 - Each box must be completely inside the camera view at home and stand apart from the other:
   boxes that touch read as one block of the wrong size and neither is detected. Leave a gap
   of a few centimetres.
@@ -215,7 +220,8 @@ judged relative to the contacts, not absolutely:
 
 - moved at least `insertion_entry_travel` (3 mm) after the first resistance (2 N): in the port, seated;
 - stopped right at the first resistance: the plug is on the box surface. Port search: up 2 mm,
-  sideways on a `insertion_search_step` (1 mm) grid out to `insertion_search_radius` (4 mm), nearest
+  sideways on a `insertion_search_step` (1 mm) grid out to `insertion_search_fine_radius` (2 mm), then
+  every `insertion_search_coarse_step` (2 mm) out to `insertion_search_radius` (8 mm; 56 tries), nearest
   first, pressing each time; seated when it stops about `insertion_depth` (10 mm, +/-
   `insertion_seat_tolerance`) below the surface, or goes that deep without the stop force;
 - no contact at all, or no hole in the search area: lift out, fail (not retried).
@@ -224,6 +230,41 @@ When the search finds the hole, the log gives the shift and the `port_offset` to
 next run starts there (the same session already reuses it). A plug inserted from the robot side
 (`PLUG TURNED 180 DEG`) is usually upside down and is not found by the search. Each search
 press takes about 2-3 s (sim). The grip-to-tip distance is `plug_tip_offset` - `grasp_tip_shift`.
+
+### Second look from straight above the port (`refine_port`)
+
+After `observe_ports` (camera centred above the box) the arm moves sideways so the camera is straight
+above the chosen port and looks again. Seen at an angle, a depth error at the port (its opening is a
+hole) moves it sideways; from straight above it does not. The log shows what changed:
+`Port from straight above: (0.5430, 0.3808), +2.0, +3.8 mm from the box view`, then the new insertion
+target. Only x and y change. If the second look is more than `port_refine_max` (12 mm) away, the move
+is blocked or nothing is detected, the first position is kept with a warning. `port_refine: false`
+removes the extra look; `port_refine_height` lowers the camera for it (0 = same height as the box view).
+`port_offset` and `port_offset_outward` are still added on top: if the log shows the refinement
+already supplies the correction they were set for, set them to 0.
+
+### Depth camera at the insertion
+
+The idea: with the plug in a port the D435 sits at a fixed place relative to the box, so the depth
+it reads there should repeat. The mission listens to the aligned depth image during `insert` only.
+
+- `insertion_depth_record: true`: just before the first press it logs `Depth before the press: ...`
+  and, after every insertion the force check accepts, `Depth with the plug in the port: ...`, and
+  appends that reading to `insertion_depth_history` (`~/.ros/cablebot_insertion_depth.jsonl`, one
+  JSON line per insertion: plug type, side, centre depth, a 3 x 3 grid of depths, the camera's
+  viewing direction, the shift the search found).
+- References are kept per plug type and per insertion side (far / robot): USB-A and RJ45 never share
+  one.
+- `insertion_depth_correct: false` (default): the log shows the difference from the history but
+  nothing moves. Set it to `true` to start the press shifted along the camera's viewing direction by
+  that difference. It is applied only with at least `insertion_depth_min_samples` (3) stored
+  insertions of that type and side, a history that repeats within `insertion_depth_max_spread`
+  (1.5 mm), a difference of at most `insertion_depth_max_correction` (5 mm) and a camera that looks
+  sideways at that pose; otherwise the log says why not. The force check and the search are unchanged.
+- Before switching it on, read a few `Depth ...` lines: the "before" and "in the port" readings of
+  good insertions should agree within a millimetre or two, and the `valid` percentage should be high
+  (the D435 reads nothing closer than roughly 10 cm).
+- A wrongly accepted insertion puts a wrong reading in the history: delete that line from the file.
 
 ### Stage retries
 
@@ -327,9 +368,25 @@ Mission control buttons (2026-11-26):
   `observe_ports` the port nearest the chosen one; the choice lasts one cycle (cleared at
   `return_home`); Clear drops it. Without a choice the mission picks as before (nearest cable, an
   open port of its type: the leftmost one on the map, i.e. largest base_link y). Choices are refused
-for mismatched types, closed ports, ports too close to a closed one and plugged-in cables.
-- Re-checks: if the scan sees the chosen cable as another type, the close-up disagrees with the
-  scan, or the chosen port is now another type or closed, the stage stops (no retries, not a
+for closed ports, ports too close to a closed one and plugged-in cables. A pair picked on the map but not yet
+confirmed is confirmed automatically when a mission button is pressed (refused or half-made picks stop
+the start with the reason); refused choices are logged by the mission (`Choice refused: ...`).
+A cable whose connector head YOLO does not recognise is still shown (dashed grey ring, from the dark-cable
+geometry) and can be chosen: the mission then takes it as the type of the chosen port. Without a
+choice the mission never picks such a cable. If the close-up above a chosen cable still shows no
+connector head, the robot does not pick it: it opens the gripper, goes home and asks for a new choice.
+Ports and cables on the map are tracked by position, not by the detector's per-frame id, so a
+dropped detection no longer moves a label or a pick to another port.
+
+**Home button** (`/mission/home`): opens the gripper and moves to home now, outside the stages. A
+cable in progress is abandoned (next run starts at `home`, then the scan; filled ports kept). It is
+refused while a stage is running: press Stop first. The `home` stage also opens the gripper before
+moving; the rescans from home with a plug held do not. Since 2026-11-26 a pair
+chosen by hand is taken as correct whatever the vision labels the cable and the port: differing
+labels are allowed (the page only notes it), and the mission inserts into the chosen port. Type-dependent
+settings (insertion stop force, port flip) follow the cable's close-up label.
+- Re-checks: label disagreements no longer stop a chosen pair. Only a chosen port that is now
+  closed, or too close to a filled one, stops the stage (no retries, not a
   failure) and the map asks to choose again; after Confirm the mission continues from `home` (cable
   not gripped) or `observe_ports` (cable held). No disagreement, no stop. Topic `/mission/targets`
   (JSON: selection, closed ports, conflict); `/task_status` has `choice` while waiting.
