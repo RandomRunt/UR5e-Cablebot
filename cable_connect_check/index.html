@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cable connection check</title>
+<style>
+  :root {
+    --bg: #f4f1ea; --card: #ffffff; --ink: #1d1d1b; --muted: #6b675f; --line: #ddd8cc;
+    --ok: #1f7a3f; --ok-bg: #e2f3e6; --bad: #a3271d; --bad-bg: #f8e3e0; --wait: #6b675f; --wait-bg: #ebe7dd;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #171715; --card: #22221f; --ink: #ecebe6; --muted: #a09c92; --line: #38372f;
+      --ok: #6fd08c; --ok-bg: #17301e; --bad: #f08a80; --bad-bg: #3a1a17; --wait: #a09c92; --wait-bg: #2b2a26;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 720px; margin: 0 auto; padding: 32px 20px 48px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 20px; }
+  .status {
+    border-radius: 14px; padding: 36px 24px; text-align: center;
+    background: var(--wait-bg); color: var(--wait); transition: background .2s, color .2s;
+  }
+  .status.ok { background: var(--ok-bg); color: var(--ok); }
+  .status.bad { background: var(--bad-bg); color: var(--bad); }
+  .status .word { font-size: clamp(34px, 8vw, 56px); font-weight: 700; letter-spacing: .02em; }
+  .status .detail { margin-top: 6px; font-size: 15px; min-height: 1.45em; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 16px 18px; margin-top: 16px;
+  }
+  .card h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em;
+             color: var(--muted); margin: 0 0 10px; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
+  dt { color: var(--muted); }
+  dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; }
+  form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  label { color: var(--muted); }
+  input {
+    flex: 1 1 200px; min-width: 0; padding: 8px 10px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit;
+  }
+  button {
+    padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--ink); color: var(--bg); font: inherit; cursor: pointer;
+  }
+  ol { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow-y: auto; }
+  ol li { padding: 4px 0; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  ol li:first-child { border-top: 0; }
+  ol .t { color: var(--muted); margin-right: 10px; }
+  .hint { color: var(--muted); font-size: 14px; margin: 10px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Cable connection check</h1>
+
+  <div id="status" class="status" role="status" aria-live="polite">
+    <div class="word" id="word">CHECKING</div>
+    <div class="detail" id="detail">Waiting for the first reply from the Raspberry Pi.</div>
+  </div>
+
+  <div class="card">
+    <h2>Last message</h2>
+    <dl>
+      <dt>ping.txt</dt><dd class="mono" id="message">none yet</dd>
+      <dt>Received</dt><dd id="received">never</dd>
+      <dt>Reply time</dt><dd id="latency">-</dd>
+      <dt>Messages</dt><dd id="count">0</dd>
+    </dl>
+  </div>
+
+  <div class="card">
+    <h2>Raspberry Pi address</h2>
+    <form id="form">
+      <label for="address">http://</label>
+      <input id="address" spellcheck="false" autocomplete="off" placeholder="192.168.50.1:8000">
+      <button type="submit">Use</button>
+    </form>
+    <p class="hint">Reads <code id="url"></code> once a second. After plugging the cable in,
+      the computer needs a few seconds to be given its address.</p>
+  </div>
+
+  <div class="card">
+    <h2>History</h2>
+    <ol id="history"><li><span class="t">-</span>No change yet</li></ol>
+  </div>
+</main>
+
+<script>
+(() => {
+  const DEFAULT_ADDRESS = '192.168.50.1:8000';
+  const MARKER = 'cablebot-ping';
+  const POLL_MS = 1000;        // one request a second
+  const TIMEOUT_MS = 1500;     // a request with no reply by then has failed
+  const LOST_AFTER_MS = 3000;  // no good reply for this long = not connected
+
+  const $ = id => document.getElementById(id);
+  const servedByPi = location.protocol.startsWith('http');
+  let address = servedByPi ? location.host
+    : (localStorage.getItem('cableCheckAddress') || DEFAULT_ADDRESS);
+  let state = 'checking';      // checking | ok | bad
+  let lastGood = 0;
+  let started = Date.now();
+  let count = 0;
+  let lastError = '';
+
+  const clock = t => new Date(t).toLocaleTimeString();
+  const pingUrl = () => `http://${address}/ping.txt`;
+
+  function showAddress() {
+    $('address').value = address;
+    $('url').textContent = pingUrl();
+  }
+
+  function setState(next, detail) {
+    $('detail').textContent = detail;
+    if (next === state) return;
+    state = next;
+    $('status').className = 'status' + (next === 'ok' ? ' ok' : next === 'bad' ? ' bad' : '');
+    $('word').textContent = next === 'ok' ? 'CONNECTED' : next === 'bad' ? 'NOT CONNECTED' : 'CHECKING';
+    document.title = (next === 'ok' ? '✓ ' : next === 'bad' ? '✗ ' : '') + 'Cable connection check';
+    if (next === 'checking') return;
+    const list = $('history');
+    if (list.dataset.used !== '1') { list.textContent = ''; list.dataset.used = '1'; }
+    const item = document.createElement('li');
+    const time = document.createElement('span');
+    time.className = 't';
+    time.textContent = clock(Date.now());
+    item.append(time, next === 'ok' ? 'Connected' : 'Connection lost');
+    list.prepend(item);
+  }
+
+  async function poll() {
+    const asked = address;
+    const control = new AbortController();
+    const timer = setTimeout(() => control.abort(), TIMEOUT_MS);
+    const sent = performance.now();
+    try {
+      const reply = await fetch(`${pingUrl()}?t=${Date.now()}`, { cache: 'no-store', signal: control.signal });
+      const text = (await reply.text()).trim();
+      if (asked !== address) return;
+      if (!reply.ok) throw new Error(`the server answered ${reply.status}`);
+      if (!text.startsWith(MARKER)) throw new Error('something answered, but it is not the ping server');
+      lastGood = Date.now();
+      count += 1;
+      $('message').textContent = text;
+      $('latency').textContent = `${Math.round(performance.now() - sent)} ms`;
+      $('count').textContent = String(count);
+      lastError = '';
+    } catch (error) {
+      if (asked !== address) return;
+      lastError = error.name === 'AbortError' ? 'no reply in time'
+        : error instanceof TypeError ? 'cannot reach the Raspberry Pi' : error.message;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function refresh() {
+    const now = Date.now();
+    if (lastGood) {
+      const age = Math.round((now - lastGood) / 1000);
+      $('received').textContent = `${clock(lastGood)} (${age < 1 ? 'just now' : age + ' s ago'})`;
+    }
+    if (lastGood && now - lastGood < LOST_AFTER_MS) {
+      setState('ok', `Receiving ping.txt from ${address}.`);
+    } else if (lastGood || now - started > LOST_AFTER_MS) {
+      setState('bad', lastError ? `No message: ${lastError}.` : 'No message.');
+    }
+  }
+
+  $('form').addEventListener('submit', event => {
+    event.preventDefault();
+    const typed = $('address').value.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+    address = typed || DEFAULT_ADDRESS;
+    if (!servedByPi) localStorage.setItem('cableCheckAddress', address);
+    lastGood = 0; lastError = ''; started = Date.now();
+    showAddress();
+    setState('checking', 'Waiting for the first reply from the Raspberry Pi.');
+  });
+
+  showAddress();
+  poll();
+  setInterval(poll, POLL_MS);
+  setInterval(refresh, 250);
+})();
+</script>
+</body>
+</html>
