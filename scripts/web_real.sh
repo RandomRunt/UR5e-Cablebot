@@ -6,8 +6,10 @@
 #      else config/local/bringup.yaml; or bringup_config:=PATH)
 #   4. runs the dashboard's real-robot checks and stops if any fails
 #   5. starts the real session (launch with execution enabled; the arm does not move yet)
-#   6. powers on the UR5e, releases the brakes and sends the robot program (pendant in Remote Control)
-#   7. opens http://localhost:8000
+#   6. opens http://localhost:8000 (while the session is still starting)
+#   7. as real-run: waits until the robot and collision scene are up (plan-only home), and only if
+#      the robot program is still not running then, powers on the UR5e, releases the brakes and
+#      sends the program (pendant in Remote Control). A robot that is already on is left alone.
 # The arm moves only from the page's Mission control (Next stage / Run to end). Ctrl-C here stops
 # the session and the web stack.
 set -u
@@ -102,7 +104,15 @@ echo "Real session started at velocity scale $speed (launch with execution enabl
 program_running() {
   timeout 15 ros2 topic echo --once /io_and_status_controller/robot_program_running | grep -q 'data: true'
 }
-wait_for 'the UR driver' 90 service_up /dashboard_client/power_on
+url='http://localhost:8000'
+"$open_browser" && command -v xdg-open >/dev/null && (xdg-open "$url" >/dev/null 2>&1 &)
+# Plan-only home: succeeds once motion, MoveIt, robot state and the collision scene are all up
+# (the same wait as real-run; by then a powered-on robot has its program running).
+home_plans() {
+  timeout 15 ros2 service call /motion/named cablebot_interfaces/srv/MoveToNamed \
+    "{name: home, execute: false}" | grep -q 'success=True'
+}
+wait_for 'the robot and collision scene' 120 home_plans
 if ! program_running >/dev/null 2>&1; then
   # Same as scripts/cablebot.sh robot-on + robot-program (pendant in Remote Control).
   echo "Powering on the UR5e, releasing the brakes and sending the robot program..."
@@ -116,11 +126,9 @@ fi
 wait_for 'the robot program (if stuck: scripts/cablebot.sh robot-on, then robot-program)' 60 program_running
 wait_for 'the mission' 120 service_up /mission/next
 
-url='http://localhost:8000'
 echo
-echo "Ready. Open $url (this machine only)."
+echo "Ready. $url (this machine only)."
 echo "Mission control (top right): Next stage or Run to end. Pick a cable and a port on the map first if you want a specific pair."
 echo "Hand on the e-stop. Ctrl-C here stops the session and the dashboard."
-"$open_browser" && command -v xdg-open >/dev/null && (xdg-open "$url" >/dev/null 2>&1 &)
 while kill -0 "$web" 2>/dev/null; do sleep 1; done
 echo "The dashboard stopped (see $log)."

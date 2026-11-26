@@ -163,12 +163,42 @@ before the home-and-rescan of `box_rescans`. The log shows `2 port boxes in view
   2026-11-25 at the user's request, here and in the dashboard).
 - YOLO and mission `min_confidence` 0.3 (was 0.5).
 
+### FSR grip check
+
+With `fsr_grip_check: true` (and `gripper_interface: control`) the mission reads the gripper's FSR
+from `/gripper/telemetry`: once with the jaws open before `close_gripper`, again `fsr_settle` (0.5 s)
+after CLOSE, and again after `lift`. The value is the raw ADC count (0-4095), not a force.
+
+- `fsr_grip_threshold: 0` (current value, nothing measured yet): the readings are only logged, e.g.
+  `FSR after closing: 812 raw ADC (jaws open: 4); fsr_grip_threshold 0, not checked`.
+- To set it: run a few picks, note the "after closing" value with a plug held and with the jaws
+  closed on nothing, and set `fsr_grip_threshold` between the two.
+- With a threshold set: a reading below it after CLOSE opens the gripper and fails the stage
+  (`no plug in the gripper`), which the stage retries repeat; below it after the lift fails `lift`
+  (plug dropped). No valid FSR telemetry also fails the stage.
+
+**Closing until the FSR threshold** (`gripper_controller`, `close_until_fsr: true` in the local
+config): CLOSE first goes to `close_angle_deg` (60), then keeps closing in `close_step_deg` (2 deg)
+steps, one per second, until the FSR reaches `fsr_close_threshold` (700 raw ADC, from the held USB-A
+readings 713 / 1062). It stops closing when the reading has not changed by more than
+`fsr_change_adc` (10) for `fsr_stall_time` (1 s, i.e. one step; `fsr_contact_time` 3 s while the reading is
+still below `fsr_contact_adc` 30, because a narrow plug such as the RJ45 only reaches the pad a few
+degrees past the close angle), whatever the reading is, and puts the servo back
+at the angle of the last change; it never goes past `close_limit_angle_deg` (35, NOT MEASURED: check
+that the jaws and servo tolerate it). CLOSE never fails for a low reading; the result is logged, e.g.
+`Gripper: CLOSE: FSR unchanged: stopped closing; FSR 3 raw ADC (threshold 700), servo 60.0 deg`.
+With this in use the mission's own `fsr_grip_threshold` is 0 (readings logged, no stage failure), so
+an empty gripper carries on to the port box.
+
+The firmware's own contact detector (`FORCE_CONTACT_ENABLED`) stays off: it releases the servo on
+contact, so the jaws would stop holding.
+
 ### Force-verified insertion and port search
 
 With `insertion_force_check: true` only the wrist force sensor decides whether the plug is in.
 At `align_height` (plug pointing down) the mission takes the resting force, converts the sensor
 reading into the vertical push-back in `base_link` and presses down slowly
-(`insertion_velocity_scale` 0.003) until the push-back passes `insertion_stop_force` (15 N), at most
+(`insertion_velocity_scale` 0.003) until the push-back passes the stop force (`insertion_stop_force_usb_a` 25 N, `insertion_stop_force_rj45` 35 N since 2026-11-26), at most
 `insertion_first_reach` (10 mm) past the expected seat, and never deeper than the collision model
 allows (the log says "Press limited ..."). The real tip height is not measured, so heights are
 judged relative to the contacts, not absolutely:
@@ -224,8 +254,10 @@ One command for the real robot: `scripts/cablebot.sh web-real [bringup_config:=P
 (`scripts/web_real.sh`). It checks the dashboard's apt packages, starts the web stack (output in
 `log/web_*.log`), points the dashboard at the real config (default
 `config/local/bringup_motion_test.yaml`, else `config/local/bringup.yaml`), runs the real-robot
-checks, starts the real session, powers on the UR5e and sends the robot program (pendant in Remote
-Control), then opens http://localhost:8000. The arm moves only from the page's Mission control
+checks, starts the real session and opens http://localhost:8000. Like `real-run`, it then waits for
+the robot and collision scene, and powers on the UR5e, releases the brakes and sends the robot program
+only if the program is still not running (pendant in Remote Control); a robot that is already on is
+left alone. The arm moves only from the page's Mission control
 (Next stage / Insert one cable / Insert all cables / Continue). Ctrl-C stops the session and the web stack. Never run on the robot or with the dashboard packages installed (2026-11-25).
 
 ```bash
@@ -853,6 +885,12 @@ scripts/cablebot.sh record
 # Or choose a new output directory (must not already exist):
 # scripts/cablebot.sh record "$PWD/recordings/labelled_connector_trial_01"
 ```
+
+To record only around the port check, run `scripts/cablebot.sh record-ports` beside the
+mission (`real-run`, `sim-run`, ...). It watches `/task_status`, starts the same recorder
+when the arm sets off for the port box (next stage `move_fixture`) and finalises the bag when
+the port check is over, one bag `recordings/port_check_<time>` per mission cycle, until Ctrl-C.
+At 640x480 and 30 Hz the raw images take roughly 55 MB/s (estimate), so check free disk first.
 
 Before creating a bag, the recorder waits up to 15 seconds for nonempty images
 on `/camera/camera/color/image_raw` and

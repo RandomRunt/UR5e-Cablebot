@@ -21,7 +21,12 @@ const COLOURS = { background: '#d9c4a3', grid: '#5a3d1a14', gridMajor: '#5a3d1a2
 // side runs along the port frame's +y (PortDetection).
 const PORT_OPENINGS = { usb_a: [0.0045, 0.0125], rj45: [0.0115, 0.0145] };
 const PORT_COLOURS = { usb_a: '#1a66ff', rj45: '#e0a800' };
-const PORT_LIFETIME_S = 1.0;  // like the RViz port markers
+// Debounce: a detection stays on the map this long after it was last seen, so objects that YOLO
+// drops for a few frames do not flicker; one that is really gone (moved out of view) leaves
+// after it. Drawn faded once it has not been seen for DETECTION_FADE_S.
+const DETECTION_HOLD_S = 4.0;
+const DETECTION_FADE_S = 1.5;
+const HELD_MARKER_TOPIC = '/cablebot/markers';  // detection markers; path targets keep their own lifetime
 const HIDDEN_SCENE = /wall|ceiling/i;  // safety planes stay in MoveIt but are not drawn
 // visualization_msgs/Marker types.
 const T = { ARROW: 0, CUBE: 1, SPHERE: 2, CYLINDER: 3, LINE_STRIP: 4, LINE_LIST: 5, CUBE_LIST: 6,
@@ -138,7 +143,8 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
         if (m.action === 2) { markers.delete(key); continue; }
         if (!MAP_FRAMES.has(m.header.frame_id)) { otherFrames += 1; continue; }
         const life = lifetimeSeconds(m.lifetime);
-        markers.set(key, { m, expires: life > 0 ? now + life : Infinity });
+        const hold = topic === HELD_MARKER_TOPIC ? Math.max(life, DETECTION_HOLD_S) : life;
+        markers.set(key, { m, seen: now, held: life > 0 && topic === HELD_MARKER_TOPIC, expires: life > 0 ? now + hold : Infinity });
       }
       redraw();
     }, { queueLength: 20 });
@@ -154,7 +160,8 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
   // they would only be a dot). Labels with the confidence still come from /cablebot/markers.
   ros.subscribe('/cable_pose', 'cablebot_interfaces/msg/ConnectorDetection', (msg) => {
     if (!MAP_FRAMES.has(msg.header.frame_id) || !PORT_OPENINGS[msg.connector_type]) return;
-    cables.set(msg.connector_id, { msg, expires: performance.now() / 1000 + PORT_LIFETIME_S });
+    const now = performance.now() / 1000;
+    cables.set(msg.connector_id, { msg, seen: now, held: true, expires: now + DETECTION_HOLD_S });
     redraw();
   }, { queueLength: 10 });
   ros.subscribe('/mission/targets', 'std_msgs/msg/String', (msg) => {
@@ -164,7 +171,8 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
   });
   ros.subscribe('/port_pose', 'cablebot_interfaces/msg/PortDetection', (msg) => {
     if (!MAP_FRAMES.has(msg.header.frame_id) || !PORT_OPENINGS[msg.connector_type]) return;
-    ports.set(msg.port_id || msg.connector_type, { msg, expires: performance.now() / 1000 + PORT_LIFETIME_S });
+    const now = performance.now() / 1000;
+    ports.set(msg.port_id || msg.connector_type, { msg, seen: now, held: true, expires: now + DETECTION_HOLD_S });
     redraw();
   }, { queueLength: 10 });
 
@@ -202,12 +210,17 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
   setInterval(pollScene, SCENE_POLL_MS);
   pollScene();
 
-  // Expire markers (their lifetime) and grey out a stale gripper position.
+  // Expire markers (their lifetime, detections after the hold), fade detections not seen
+  // lately, and grey out a stale gripper position.
   setInterval(() => {
     const now = performance.now() / 1000;
     let changed = false;
     for (const map of [markers, ports, cables]) {
-      for (const [key, entry] of map) if (entry.expires < now) { map.delete(key); changed = true; }
+      for (const [key, entry] of map) {
+        if (entry.expires < now) { map.delete(key); changed = true; continue; }
+        const faded = entry.held && now - entry.seen > DETECTION_FADE_S;
+        if (faded !== !!entry.faded) { entry.faded = faded; changed = true; }
+      }
     }
     if (changed || (tcp && now - tcp.received > TCP_STALE_S)) redraw();
   }, 250);
@@ -230,9 +243,15 @@ export function workspaceView(ros, container, { avoid = [] } = {}) {
     drawGrid(ctx, w, h);
     drawScene(ctx);
     drawRobotBase(ctx);
-    for (const { m } of markers.values()) drawMarker(ctx, m);
+    const faded = (entry, paint) => {
+      ctx.save();
+      if (entry.faded) ctx.globalAlpha = 0.45;
+      paint();
+      ctx.restore();
+    };
+    for (const entry of markers.values()) faded(entry, () => drawMarker(ctx, entry.m));
     clickables = [];
-    for (const { msg } of ports.values()) drawPort(ctx, msg);
+    for (const entry of ports.values()) faded(entry, () => drawPort(ctx, entry.msg));
     for (const { msg } of cables.values()) {
       const [sx, sy] = toScreen(msg.grasp_pose.position);
       clickables.push({ sx, sy, kind: 'cable', item: msg });

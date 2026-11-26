@@ -28,7 +28,7 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger, SetBool
 from tf2_ros import Buffer, TransformListener
 from cablebot_interfaces.action import ExecuteTask
-from cablebot_interfaces.msg import BoxDetection, ConnectorDetection, PortDetection
+from cablebot_interfaces.msg import BoxDetection, ConnectorDetection, GripperTelemetry, PortDetection
 from cablebot_interfaces.srv import GripperControl, MoveToNamed, MoveToPose, SelectTarget
 from moveit_msgs.msg import CollisionObject, PlanningScene
 from moveit_msgs.srv import ApplyPlanningScene
@@ -88,11 +88,17 @@ class MissionController(Node):
                         # Grip point moved this far toward the plug tip from the detected
                         # grasp point (real USB-A: gripped 5 mm behind, at the end of the head).
                         grasp_tip_shift=0.005,
+                        fsr_grip_check=False,    # read the gripper FSR after CLOSE and after the lift (configs: true)
+                        fsr_grip_threshold=0,    # raw ADC a held plug must reach; 0 = log the readings only
+                        fsr_settle=0.5,          # s after CLOSE before the reading is taken
                         home_wait=0.0,      # s at home, after the home move, before the scan (configs: 10)
                         port_frame_usb_a='port_usb_a', port_frame_rj45='port_rj45',
                         # Correction added to every detected/URDF port position (m, base_link
                         # x, y): measured gap from where the plug tip arrived to the opening.
                         port_offset=[0.0, 0.0],
+                        # m added to the port target away from the robot base, along whichever base
+                        # axis (x or y) the port is further out on (not radially).
+                        port_offset_outward=0.0,
                         # Insert from the robot side instead of the far side, per connector
                         # type, when the plug arrives the wrong way round (keying is not detected).
                         port_flip_usb_a=False, port_flip_rj45=False,
@@ -161,6 +167,10 @@ class MissionController(Node):
         self.create_subscription(ConnectorDetection, '/cable_pose', self.connectors.append, 20,
                                  callback_group=self.group)
         self.create_subscription(BoxDetection, '/port_box_pose', self.boxes.append, 10,
+                                 callback_group=self.group)
+        self.fsr = deque(maxlen=50)   # (monotonic time, raw ADC) of valid FSR telemetry
+        self.fsr_open = None          # reading with the jaws open, before the grip
+        self.create_subscription(GripperTelemetry, '/gripper/telemetry', self.on_fsr, 20,
                                  callback_group=self.group)
         self.create_subscription(PortDetection, '/port_pose', self.ports.append, 20,
                                  callback_group=self.group)
@@ -710,7 +720,9 @@ class MissionController(Node):
         done = set()
         while True:
             try:
-                self.call(self.gripper_control, GripperControl.Request(command=command))
+                result = self.call(self.gripper_control, GripperControl.Request(command=command))
+                if command == 'CLOSE' and result.reason:
+                    self.get_logger().info('Gripper: ' + result.reason)
                 return
             except RuntimeError as ex:
                 text = str(ex)
@@ -724,6 +736,44 @@ class MissionController(Node):
                     self.call(self.gripper_control, GripperControl.Request(command='HOME'))
                 else:
                     raise
+
+    def on_fsr(self, msg):
+        if msg.valid and msg.fsr_enabled:
+            self.fsr.append((time.monotonic(), int(msg.force_raw_adc)))
+
+    def fsr_reading(self, window=0.4):
+        """Median raw FSR ADC over `window` s from now, or None without valid telemetry."""
+        start = time.monotonic()
+        while time.monotonic() - start < window + 1.0 and not self.cancel.is_set():
+            values = [v for t, v in list(self.fsr) if t >= start]
+            if values and time.monotonic() - start >= window:
+                return int(statistics.median(values))
+            time.sleep(0.02)
+        return None
+
+    def check_grip(self, when):
+        """FSR evidence that a plug is between the jaws. Raw ADC only, not a force.
+
+        With fsr_grip_threshold 0 the reading is only logged (to choose the threshold)."""
+        if not self.param('fsr_grip_check'):
+            return
+        threshold = int(self.param('fsr_grip_threshold'))
+        value = self.fsr_reading()
+        opened = 'unknown' if self.fsr_open is None else str(self.fsr_open)
+        if value is None:
+            if threshold > 0:
+                raise RuntimeError(f'No valid FSR reading {when}: cannot confirm the grip')
+            self.get_logger().warn(f'FSR {when}: no valid reading (not checked)')
+            return
+        if threshold <= 0:
+            self.get_logger().info(f'FSR {when}: {value} raw ADC (jaws open: {opened}); '
+                                   'fsr_grip_threshold 0, not checked')
+        elif value < threshold:
+            raise RuntimeError(f'FSR {when}: {value} raw ADC, below the grip threshold {threshold} '
+                               f'(jaws open: {opened}): no plug in the gripper')
+        else:
+            self.get_logger().info(f'FSR {when}: {value} raw ADC, plug held (threshold {threshold}, '
+                                   f'jaws open: {opened})')
 
     def grip(self, width, require_object=False):
         if self.param('gripper_interface') == 'control':
@@ -1175,8 +1225,13 @@ class MissionController(Node):
             g = self.grasp.pose.position
             msg = self.observe_cable(self.depth_after_ns, near=(g.x, g.y), need_direction=False)
             if msg.connector_type != self.connector_type:
-                raise ChoiceConflict(f'the close-up sees a {msg.connector_type} cable; the scan saw '
-                                     f'{self.connector_type}', 'cable')
+                # The close-up is the source of truth for the type (nearer, sharper view).
+                selection = self.targets.selection
+                if selection and msg.connector_type != selection['port']['type']:
+                    raise ChoiceConflict(f'the close-up sees a {msg.connector_type} cable; the chosen port is '
+                                         f"{selection['port']['type']}", 'cable')
+                self.get_logger().warn(f'Close-up sees a {msg.connector_type} cable (the scan saw '
+                                       f'{self.connector_type}): using {msg.connector_type}')
             o = self.grasp.pose.orientation
             self.grasp = self.grasp_in_base(msg, reference=(o.x, o.y, o.z, o.w))
             self.connector_type = msg.connector_type
@@ -1194,7 +1249,18 @@ class MissionController(Node):
             else:
                 self.move_to(self.grasp, cartesian=True)
         elif stage == 'close_gripper':
+            if self.param('fsr_grip_check'):
+                self.fsr_open = self.fsr_reading()
             self.grip(self.param('closed_width'), require_object=True)
+            if self.param('fsr_grip_check'):
+                end = time.monotonic() + float(self.param('fsr_settle'))
+                while time.monotonic() < end and not self.cancel.is_set():
+                    time.sleep(0.02)
+                try:
+                    self.check_grip('after closing')
+                except RuntimeError:
+                    self.grip(self.param('open_width'))   # open again, so a retry closes afresh
+                    raise
             self.holding = True   # pauses the vision rule for closed ports
             self.call(self.payload, SetBool.Request(data=True))
         elif stage == 'lift':
@@ -1203,6 +1269,7 @@ class MissionController(Node):
             self.move_to(lift, cartesian=True)
             if self.param('contact_descent'):
                 self.call(self.table_contact, SetBool.Request(data=False))
+            self.check_grip('after the lift')
         elif stage == 'move_fixture':
             # Waypoint 2: above the box from the scan, gripper still pointing down.
             self.move_to(self.above_box_pose())
@@ -1220,9 +1287,15 @@ class MissionController(Node):
                 self.port = self.detected_port(self.depth_after_ns)
             dx, dy = (float(v) for v in self.param('port_offset'))
             x, y, z = self.port[0]
+            outward = float(self.param('port_offset_outward'))
+            if abs(x) >= abs(y):
+                dx += math.copysign(outward, x)
+            else:
+                dy += math.copysign(outward, y)
             self.port = ((x + dx, y + dy, z), self.port[1])
-            self.get_logger().info('%s port at (%.3f, %.3f, %.3f), insertion target (%.3f, %.3f) with port_offset'
-                                   % (self.connector_type, x, y, z, x + dx, y + dy))
+            self.get_logger().info('%s port at (%.3f, %.3f, %.3f), insertion target (%.3f, %.3f) with port_offset '
+                                   'and %.1f mm outward along %s' % (self.connector_type, x, y, z, x + dx, y + dy,
+                                                                    1000*outward, 'x' if abs(x) >= abs(y) else 'y'))
         elif stage == 'move_insert':
             # Turn the gripper once, high above the port; the rest is straight down. Tried in
             # order, each tested plan-only first so a blocked one never starts moving:
