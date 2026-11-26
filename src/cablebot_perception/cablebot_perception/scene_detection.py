@@ -97,7 +97,16 @@ def _largest_components(mask, min_pixels):
 
 
 def find_box(points, settings):
-    """Port box top from base-frame points. Returns a dict or None."""
+    """The best-matching port box top, or None (see find_boxes)."""
+    boxes = find_boxes(points, settings)
+    return max(boxes, key=lambda b: b['confidence']) if boxes else None
+
+
+def find_boxes(points, settings):
+    """Every port box top in base-frame points, nearest the robot base first.
+
+    Each box must be a separate block: two boxes touching each other merge into one
+    region of the wrong size and are not reported."""
     height = points[..., 2] - settings.table_z
     x0, x1, y0, y1 = settings.workspace
     valid = (np.isfinite(height) & (points[..., 0] > x0) & (points[..., 0] < x1)
@@ -105,7 +114,7 @@ def find_box(points, settings):
     tolerance = settings.box_top_tolerance
     top = valid & (height > settings.box_top - tolerance) & (height < settings.box_top + tolerance)
     top = cv2.morphologyEx(top.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
-    best = None
+    boxes = []
     for component in _largest_components(top, 40):
         xy = points[component][:, :2]
         center, size, yaw = rect_metric(xy)
@@ -120,10 +129,10 @@ def find_box(points, settings):
         if fill < 0.5:
             continue
         confidence = float(np.clip(min(fill, 1.0)*(1.0 - error/settings.box_size_tolerance/2.0), 0.0, 1.0))
-        if best is None or confidence > best['confidence']:
-            best = dict(center=center, yaw=yaw, size=size, top=float(np.median(points[component][:, 2])),
-                        confidence=confidence, mask=component)
-    return best
+        boxes.append(dict(center=center, yaw=yaw, size=size, top=float(np.median(points[component][:, 2])),
+                          confidence=confidence, mask=component))
+    boxes.sort(key=lambda b: float(np.hypot(b['center'][0], b['center'][1])))
+    return boxes
 
 
 def find_ports(value, points, box, settings):
@@ -164,8 +173,12 @@ def _end_points(xy):
     return hull[i], hull[j], float(d[i, j])
 
 
-def find_cables(image, value, points, rays, rotation, translation, box, settings):
-    """Cables on the table: plug tip, direction and grasp point. Sorted nearest the base first."""
+def find_cables(image, value, points, rays, rotation, translation, box, settings, dark=None):
+    """Cables on the table: plug tip, direction and grasp point. Sorted nearest the base first.
+    box: one port box or a list of them (their footprints are not cables).
+
+    dark (list): if given, receives every cable-coloured pixel's table position (subsampled),
+    before any shape test, for the YOLO plug-direction fallback."""
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     label_masks = {name: cv2.inRange(hsv, np.array(low, np.uint8), np.array(high, np.uint8)) > 0
                    for name, (low, high) in settings.labels.items()}
@@ -186,11 +199,15 @@ def find_cables(image, value, points, rays, rotation, translation, box, settings
     ground = np.dstack((translation[0] + scale*world[..., 0], translation[1] + scale*world[..., 1]))
     x0, x1, y0, y1 = settings.workspace
     foreground &= (scale > 0) & (ground[..., 0] > x0) & (ground[..., 0] < x1) & (ground[..., 1] > y0) & (ground[..., 1] < y1)
-    if box is not None:
-        # Exclude the box footprint plus a margin (its dark side faces and shadow).
+    boxes = [] if box is None else (list(box) if isinstance(box, (list, tuple)) else [box])
+    for box in boxes:
+        # Exclude each box footprint plus a margin (its dark side faces and shadow).
         lx, ly = to_local(ground, box['center'], box['yaw'])
         reach = 0.03
         foreground &= ~((np.abs(lx) < box['size'][0]/2 + reach) & (np.abs(ly) < box['size'][1]/2 + reach))
+    if dark is not None:
+        pixels = ground[foreground]
+        dark.extend(pixels[:: max(1, len(pixels)//6000)])
     cables = []
     for component in _largest_components(foreground, 12):
         xy = ground[component]
@@ -225,11 +242,12 @@ def find_cables(image, value, points, rays, rotation, translation, box, settings
             if (rows[nearest] < 3 or columns[nearest] < 3
                     or rows[nearest] >= height_px - 3 or columns[nearest] >= width_px - 3):
                 return True
-            # Nor is an end hidden behind the port box.
-            if box is None:
-                return False
-            lx, ly = to_local(end, box['center'], box['yaw'])
-            return bool(abs(lx) < box['size'][0]/2 + 0.04 and abs(ly) < box['size'][1]/2 + 0.04)
+            # Nor is an end hidden behind a port box.
+            for box in boxes:
+                lx, ly = to_local(end, box['center'], box['yaw'])
+                if abs(lx) < box['size'][0]/2 + 0.04 and abs(ly) < box['size'][1]/2 + 0.04:
+                    return True
+            return False
 
         cut = [clipped(first), clipped(second)]
         if all(cut):
@@ -286,6 +304,35 @@ def detect_scene(image, depth_m, intrinsics, rotation, translation, settings=Non
     depth = np.where((depth_m >= settings.min_depth) & (depth_m <= settings.max_depth), depth_m, np.nan).astype(np.float32)
     points = (rays*depth[..., None]) @ rotation.T + translation
     value = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)[..., 2]
-    box = find_box(points, settings)
-    return dict(box=box, ports=find_ports(value, points, box, settings),
-                cables=find_cables(image, value, points, rays, rotation, translation, box, settings))
+    boxes = find_boxes(points, settings)
+    dark = []
+    cables = find_cables(image, value, points, rays, rotation, translation, boxes, settings, dark)
+    ports = [port for box in boxes for port in find_ports(value, points, box, settings)]
+    # box: the one nearest the robot base (kept for single-box callers); boxes: all of them.
+    return dict(box=boxes[0] if boxes else None, boxes=boxes, ports=ports, cables=cables,
+                dark=np.asarray(dark, float).reshape(-1, 2))
+
+
+def local_plug_direction(dark, plug, window=0.05, body=0.10, min_points=15):
+    """Plug direction from the cable-coloured pixels around a plug position (fallback).
+
+    The axis is the main direction of the dark pixels within `window` of the plug; it points
+    away from the cable body (the dark pixels within `body`, which lie mostly on the cable
+    side). Returns yaw (rad) or None."""
+    dark = np.asarray(dark, float).reshape(-1, 2)
+    if len(dark) < min_points:
+        return None
+    distance = np.linalg.norm(dark - plug, axis=1)
+    near = dark[distance < window]
+    if len(near) < min_points:
+        return None
+    _, singular, vt = np.linalg.svd(near - near.mean(axis=0), full_matrices=False)
+    if singular[0] < 1.5*max(singular[1], 1e-9):
+        return None   # no clear direction (a blob, not a cable)
+    axis = vt[0]
+    around = dark[distance < body]
+    if abs(np.dot(around.mean(axis=0) - plug, axis)) < 0.005:
+        return None   # cable body not on one side: cannot tell the tip
+    if np.dot(around.mean(axis=0) - plug, axis) > 0:
+        axis = -axis
+    return float(math.atan2(axis[1], axis[0]))

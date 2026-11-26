@@ -1,5 +1,7 @@
 // Teensy 4.1, USB Type: Serial. Libraries: ArduinoJson 7, Servo.
 // OPEN/CLOSE/HOME are bounded servo command windows, not measured jaw/grip results.
+// The servo is attached once and then holds its last commanded position (plain Servo
+// writes); only STOP, a fault, a sensor-mode change or USB disconnect release it.
 #include <ArduinoJson.h>
 #include <Servo.h>
 #include "gripper_config.h"
@@ -7,7 +9,7 @@
 
 Servo servo;
 String line;
-bool discardLine = false, active = false, fault = false, valid = false;
+bool discardLine = false, active = false, fault = false, valid = false, attached = false;
 bool startupHomePending = config::HOME_ON_STARTUP;
 SensorModeState sensorMode;
 uint32_t activeId = 0, started = 0, sampled = 0, transmitted = 0;
@@ -33,8 +35,9 @@ void reply(uint32_t id, bool ok, const char *reason, bool completed = false,
   out[ok ? "reason" : "error"] = reason;
   serializeJson(out, Serial); Serial.println();
 }
+// Releases the servo (no holding torque). Safety paths only, never on normal completion.
 void stopSignal() {
-  servo.detach(); pinMode(config::SERVO_PIN, OUTPUT); digitalWrite(config::SERVO_PIN, LOW);
+  servo.detach(); attached = false; pinMode(config::SERVO_PIN, OUTPUT); digitalWrite(config::SERVO_PIN, LOW);
 }
 void trip(const char *reason) {
   stopSignal(); clearContact(); fault = true; statusDetail = reason;
@@ -74,6 +77,7 @@ void telemetry() {
   out["sensor_mode_selected"] = sensorMode.selected;
   out["fsr_enabled"] = sensorMode.selected && sensorMode.enabled;
   out["valid"] = valid; out["actuator_enabled"] = active; out["fault"] = fault;
+  out["servo_holding"] = attached;
   out["force_raw_adc"] = forceRaw;
   out["force_voltage_v"] = valid ? forceRaw * (3.3f / config::ADC_MAX) : NAN;
   out["commanded_pulse_us"] = commandedPulse;
@@ -91,12 +95,18 @@ void startServo(float angle, uint32_t id) {
   const uint16_t pulse = anglePulse(angle, config::SERVO_MIN_ANGLE_DEG,
     config::SERVO_MAX_ANGLE_DEG, config::MIN_PULSE_US, config::MAX_PULSE_US);
   commandedPulse = pulse;
-  // Teensy Servo.attach() resets to its default pulse. Keep timer interrupts
-  // masked until the configured pulse is written, avoiding a default-pulse twitch.
-  noInterrupts();
-  servo.attach(config::SERVO_PIN, config::MIN_PULSE_US, config::MAX_PULSE_US);
-  servo.writeMicroseconds(pulse);
-  interrupts();
+  if (!attached) {
+    // First move after REARM: Teensy Servo.attach() starts at its default pulse, so keep
+    // interrupts masked until the target is written, avoiding a default-pulse twitch.
+    noInterrupts();
+    servo.attach(config::SERVO_PIN, config::MIN_PULSE_US, config::MAX_PULSE_US);
+    servo.writeMicroseconds(pulse);
+    interrupts();
+    attached = true;
+  } else {
+    // Already attached and holding: just change the target, like a plain servo command.
+    servo.writeMicroseconds(pulse);
+  }
   active = true; activeId = id; started = millis(); statusDetail = "Servo command active";
 }
 void command(JsonDocument &in) {
@@ -177,9 +187,14 @@ void setup() {
   Serial.begin(115200); line.reserve(256);
 }
 void loop() {
-  // Disconnect must win over a same-iteration contact completion.
-  if (!Serial) {
+  // Disconnect must win over a same-iteration contact completion. Teensy's Serial reads
+  // false for about 15 ms after the host opens the port, so only a sustained loss counts;
+  // otherwise a command sent right after opening (e.g. SET_SENSOR_MODE) is undone.
+  static uint32_t lastConnected = 0;
+  if (Serial) lastConnected = millis();
+  if (!Serial && elapsed(millis(), lastConnected, config::DISCONNECT_MS)) {
     if (active) trip("USB host disconnected");
+    else if (attached) stopSignal();  // no host: stop holding
     sensorMode.disconnect(); valid = false;
     forceRaw = 0; clearContact();
   }
@@ -203,14 +218,15 @@ void loop() {
     startupHomePending = false;
     startServo(config::HOME_ANGLE_DEG, 0); // Unsolicited ID 0 completion, never a host transaction.
   }
+  // End of the command window: the servo keeps holding the commanded position.
   if (active && elapsed(millis(), started, config::COMMAND_MS)) {
-    stopSignal(); active = false;
+    active = false;
     if (contactMonitoring) {
       contactMonitoring = false; contactChecked = true; forceContact = false;
-      statusDetail = "CLOSE timed out without sustained force contact; PWM detached";
+      statusDetail = "CLOSE timed out without sustained force contact; holding commanded position";
       reply(activeId, false, statusDetail, true, true, false);
     } else {
-      statusDetail = "Command window complete; jaw position/grip unmeasured";
+      statusDetail = "Command window complete; holding commanded position; jaw position/grip unmeasured";
       reply(activeId, true, statusDetail, true);
     }
   }

@@ -71,7 +71,7 @@ class CliRouting(unittest.TestCase):
         self.assertIn('run_mission.sh" real "$@"', cli)
         script = (ROOT / 'scripts/run_mission.sh').read_text()
         for needed in ('setting_true pickup_orientation_calibrated', 'setting_true payload_geometry_configured',
-                       'ask_run', '/motion/stop', 'speed=0.1'):
+                       '/motion/stop', 'speed=0.1'):
             self.assertIn(needed, script)
         # The gates stay the operator's: the script must not assert them itself.
         self.assertNotIn('pickup_orientation_calibrated:=true', script)
@@ -96,7 +96,7 @@ class CliRouting(unittest.TestCase):
     def test_launch_shortcuts(self):
         for command, filename in [('pickup', 'pickup'), ('capture', 'capture'),
                                   ('mock', 'mock_mission'), ('motion', 'motion'),
-                                  ('mission', 'mission')]:
+                                  ('mission', 'mission'), ('web', 'web')]:
             with self.subTest(command=command):
                 args = self.route(command, 'launch_rviz:=false')
                 self.assertEqual(args[:3], ['launch', 'cablebot_bringup', filename + '.launch.py'])

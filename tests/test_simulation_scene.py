@@ -66,7 +66,7 @@ class SimulationSceneTest(unittest.TestCase):
             joints=model.findall('ros2_control/joint')
             positions={j.attrib['name']:float(j.find("state_interface[@name='position']/param").text)
                        for j in joints}
-            self.assertAlmostEqual(positions['elbow_joint'],-0.0215)  # = named_targets.home
+            self.assertAlmostEqual(positions['elbow_joint'],1.3641)  # = named_targets.home
         mesh=self.model().find("link[@name='table_link']/visual/geometry/mesh").attrib['filename']
         self.assertTrue((self.share/mesh.split('package://cablebot_description/')[1]).is_file())
 

@@ -78,8 +78,11 @@ cable_pick:
 cameras:
   - name: camera_link        # realsense2_camera root frame (camera:=camera)
     parent: tool0
-    xyz: [0.0175, -0.0975, 0.030]
-    rpy: [0.0, -1.5707963267949, -1.5707963267949]  # optical axis = tool z; 90 mm side along tool x
+    # 2026-11-10 real check: a cable moved away from the base showed in RViz moving toward it,
+    # so the real D435 is turned 180 deg about its optical axis from the earlier model. Turned
+    # here about the same body centre (tool0 [0, -0.0975, 0.0175]); image right/down reversed.
+    xyz: [-0.0175, -0.0975, 0.030]
+    rpy: [3.14159265358979, -1.5707963267949, -1.5707963267949]  # optical axis = tool z; 90 mm side along tool x
     calibrated: true
     # D435 body (Intel datasheet 90 x 25 x 25 mm) + 2 mm margin, in camera_link
     # axes (x optical, y left, z up). camera_link is the left imager, 17.5 mm off

@@ -4,12 +4,14 @@
        Visual only: the same boxes are applied to MoveIt as WORLD collision objects
        by the scene loader, exactly like the table, so they never enter the robot's
        self-collision matrix. -->
-  <xacro:macro name="cablebot_workcell" params="config show_cable:=true show_fixture:=true">
+  <xacro:macro name="cablebot_workcell" params="config show_cable:=true show_fixture:=true frames:=true">
     <xacro:property name="w" value="${xacro.load_yaml(config)}"/>
     <xacro:property name="pc" value="${w['pc_case']}"/>
     <xacro:property name="bp" value="${w['backplate']}"/>
     <xacro:property name="cp" value="${w['cable_pick']}"/>
 
+    <!-- frames false: no fixed box/port/cable frames; perception publishes detected_* TF instead. -->
+    <xacro:if value="${frames}">
     <link name="pc_case_link">
       <xacro:if value="${show_fixture}">
         <visual>
@@ -59,6 +61,8 @@
     </xacro:macro>
     <xacro:port items="${w['ports']}"/>
 
+    </xacro:if>
+
     <!-- Calibrated camera mounts only (see workcell.yaml cameras). -->
     <xacro:macro name="camera" params="items">
       <xacro:if value="${items}">
@@ -88,6 +92,7 @@
     </xacro:macro>
     <xacro:camera items="${w.get('cameras', [])}"/>
 
+    <xacro:if value="${frames}">
     <!-- Representative cable on the table (USB-A plug + short lead). -->
     <link name="${cp['name']}">
       <xacro:if value="${show_cable}">
@@ -118,5 +123,6 @@
       <parent link="${w['frame_id']}"/><child link="${cp['name']}"/>
       <origin xyz="${' '.join(map(str, cp['xyz']))}" rpy="${' '.join(map(str, cp['rpy']))}"/>
     </joint>
+    </xacro:if>
   </xacro:macro>
 </robot>

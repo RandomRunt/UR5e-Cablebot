@@ -90,10 +90,10 @@ Each free-space `/motion/move` and `/motion/named` request is planned like a UR 
 4. **OMPL RRTConnect** is the last resort, and the motion endpoint logs a warning when
    it is used. Its paths are random and longer.
 
-Home (`named_targets.home`) is the team's scan pose `[-0.87, -69.69, -1.23, -19.02, -89.99, -4.44]°`:
-flange about [0.378, 0.127, 0.831] m with the tool down, so the D435 sees the table. Its elbow is
-almost straight, which is fine for joint-space moves but not for straight-line moves, so the
-mission only moves in straight lines near the table, far from that singularity.
+Home (`named_targets.home`) is the team's scan pose `[2.10, -102.55, 78.16, -65.59, -90.00, 1.89]°`
+(2026-11-24; pendant 145.83, -360.00, 200.00 mm, r 0.003, -3.135, 0.001): flange about
+[0.359, 0.147, 0.640] m with the tool down, so the D435 sees the table. Its elbow is bent (+78°), the
+same side as the working posture.
 
 Measured on the fake UR5e (demo, `velocity_scale:=0.5`): joint travel per cycle fell
 from about 50 rad, with RRT detours and occasional failures, to 20 rad. Total motion
@@ -137,6 +137,7 @@ may lie in any orientation within the view from home.
 | 8 | `lift` | Straight up, then back above the cable |
 | 9 | `move_fixture` | Waypoint 2: camera centred above the box from the scan, gripper still pointing down |
 | 10 | `observe_ports` | D435 close-up: refine the box, locate the port for this plug type |
+| 10b | `refine_port` | D435 straight above the chosen port: x, y of the port replaced when the second look agrees within 12 mm (added 2026-11-26; later rows keep their old numbers) |
 | 11 | `move_insert` | The gripper turns once, here, to straight above the port. Each of the two headings is planned first, and a blocked one is never started |
 | 12 | `pre_insert` | Straight down to 5 mm above the port |
 | 13 | `insert` | Only plug ↔ box contact allowed; slow straight line (1 % speed) to 10 mm deep |
@@ -333,7 +334,7 @@ Check the purple planned path in RViz. Nothing moves, because the controller is
 inactive and execution is disabled.
 
 Before the first execution, check the **home pose** (`named_targets.home`, the scan pose
-`[-0.87, -69.69, -1.23, -19.02, -89.99, -4.44]°`) on the real bench.
+`[-0.30, -78.33, 54.19, -65.85, -90.11, -0.49]°`) on the real bench.
 Confirm the arm, the gripper, the camera and their cables stay clear.
 
 **Step 3: execute slowly, one stage at a time.**

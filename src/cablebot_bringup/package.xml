@@ -35,5 +35,8 @@
   <exec_depend>ros2bag</exec_depend>
   <exec_depend>rosbag2_transport</exec_depend>
   <exec_depend>rosbag2_storage_default_plugins</exec_depend>
+  <!-- Browser dashboard (web.launch.py); the RViz view also needs apt xvfb x11vnc novnc websockify. -->
+  <exec_depend>rosbridge_server</exec_depend>
+  <exec_depend>web_video_server</exec_depend>
   <export><build_type>ament_python</build_type></export>
 </package>

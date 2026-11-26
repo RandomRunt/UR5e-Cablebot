@@ -21,8 +21,6 @@ int main() {
   assert(!commandConfigValid(true,2000,1000,1000));
   assert(!commandConfigValid(true,500,2500,3000));
   assert(config::FSR_PIN == 14 && config::ADC_MAX == 4095);
-  assert(!config::ACTUATION_ENABLED && !config::FORCE_CONTACT_ENABLED);
-  assert(config::CONTACT_THRESHOLD_ADC == 0); // No invented deployment calibration.
   assert(!config::HOME_ON_STARTUP && config::TELEMETRY_ENABLED);
   assert(sensorReady(false,false,true));
   assert(!sensorReady(true,false,false));

@@ -1,0 +1,6 @@
+# Start a robot session from the browser dashboard (cablebot_bringup launch_manager).
+string mode              # sim (fake UR5e, rendered D435, mock gripper) or real (config/local/bringup.yaml)
+float64 velocity_scale   # real only; 0 = 0.1 (as real-run)
+---
+bool success
+string message

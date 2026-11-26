@@ -19,6 +19,7 @@ IMAGES = [
     ('D435', '/camera/camera/color/image_raw'),
     ('D435 depth', '/camera/camera/aligned_depth_to_color/image_raw'),
     ('D435 detections', '/depth/debug_image'),
+    ('YOLO detections', '/yolo/debug_image'),
 ]
 
 
@@ -42,8 +43,11 @@ def image_display(name, topic):
     }
 
 
-TF_FRAMES = ['world', 'base_link', 'tool0', 'gripper_base_link', 'gripper_tcp', 'cable_pick',
-             'pc_backplate', 'port_usb_a', 'port_rj45', 'camera_link', 'camera_color_optical_frame']
+# Only frames that move with the robot: the workcell's fixed cable/port placeholder frames
+# would look like detections that never update. Live detections are the markers.
+TF_FRAMES = ['world', 'base_link', 'tool0', 'gripper_base_link', 'gripper_tcp',
+             'camera_link', 'camera_color_optical_frame', 'detected_cable', 'detected_port_box',
+             'detected_port_usb_a', 'detected_port_rj45']
 
 
 def topic(value, reliability='Reliable'):
@@ -56,7 +60,7 @@ def cablebot_displays():
     frames.update({name: {'Value': True} for name in TF_FRAMES})
     return [
         {'Class': 'rviz_default_plugins/TF', 'Enabled': True, 'Name': 'Cablebot frames',
-         'Frame Timeout': 15, 'Frames': frames, 'Marker Scale': 0.25, 'Show Arrows': False,
+         'Frame Timeout': 2, 'Frames': frames, 'Marker Scale': 0.25, 'Show Arrows': False,
          'Show Axes': True, 'Show Names': True, 'Update Interval': 0, 'Value': True},
         {'Class': 'rviz_default_plugins/MarkerArray', 'Enabled': True,
          'Name': 'Cable/port detections', 'Namespaces': {}, 'Topic': topic('/cablebot/markers'),
@@ -108,8 +112,32 @@ def customise(cfg):
     return cfg
 
 
+def dashboard(cfg):
+    """Lighter variant for the browser dashboard (software-rendered on a small virtual display):
+    no Image displays (the page shows the cameras itself), 10 fps, window sized for 1280x720,
+    side panels collapsed."""
+    displays = cfg['Visualization Manager']['Displays']
+    displays[:] = [d for d in displays if d.get('Class') != 'rviz_default_plugins/Image']
+    cfg['Visualization Manager']['Global Options']['Frame Rate'] = 10
+    window = cfg['Window Geometry']
+    # Side panels collapsed: on the small screen they would cover a third of the 3D view.
+    window.update({'Width': 1280, 'Height': 690, 'X': 0, 'Y': 30,
+                   'Hide Left Dock': True, 'Hide Right Dock': True})
+    return cfg
+
+
 def main():
     default = Path(__file__).resolve().parents[1] / 'src/cablebot_bringup/config/cablebot_sim.rviz'
+    if len(sys.argv) > 1 and sys.argv[1] == '--dashboard':
+        # From the generated default config: scripts/make_sim_rviz.py --dashboard [OUTPUT_PATH]
+        out = os.path.expanduser(sys.argv[2] if len(sys.argv) > 2
+                                 else str(default.with_name('cablebot_dashboard.rviz')))
+        with open(default) as f:
+            cfg = dashboard(yaml.safe_load(f))
+        with open(out, 'w') as f:
+            yaml.safe_dump(cfg, f, default_flow_style=False, sort_keys=False)
+        print(f'Wrote {out} (dashboard variant of {default})')
+        return
     if len(sys.argv) > 1 and sys.argv[1] == '--update':
         out = os.path.expanduser(sys.argv[2] if len(sys.argv) > 2 else str(default))
         with open(out) as f:

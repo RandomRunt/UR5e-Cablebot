@@ -35,7 +35,10 @@ case "$command_name" in
   real-run) exec "$CABLEBOT_ROOT/scripts/run_mission.sh" real "$@" ;;
   capture) exec ros2 launch cablebot_bringup capture.launch.py "$@" ;;
   record) exec "$CABLEBOT_ROOT/scripts/record_session.sh" "$@" ;;
+  record-ports) exec /usr/bin/python3 "$CABLEBOT_ROOT/scripts/record_port_check.py" "$@" ;;
   pickup) exec ros2 launch cablebot_bringup pickup.launch.py "$@" ;;
+  web) export CABLEBOT_ROOT; exec ros2 launch cablebot_bringup web.launch.py "$@" ;;
+  web-real) export CABLEBOT_ROOT; exec "$CABLEBOT_ROOT/scripts/web_real.sh" "$@" ;;
   mock) exec ros2 launch cablebot_bringup mock_mission.launch.py "$@" ;;
   mission) exec ros2 launch cablebot_bringup mission.launch.py mock:=false "$@" ;;
   next|reset|stop) exec ros2 service call "/mission/$command_name" std_srvs/srv/Trigger '{}' ;;
@@ -92,9 +95,13 @@ case "$command_name" in
 Usage: scripts/cablebot.sh COMMAND [args]
   capture [launch arguments]                    # D435 session, execution disabled
   record [OUTPUT_DIRECTORY] [rosbag options]     # Ctrl-C finalises the bag
+  record-ports                                  # one short bag per mission, only around the port check (run beside real-run)
   pickup [launch arguments]                     # UR5e (fake default) + D435 + mission
+  web-real [bringup_config:=...] [velocity_scale:=0.1] # one command: dashboard + REAL session (checks, opens the page; powers on only if the robot program is not running, as real-run)
+  web [rviz_view:=false] [port:=8000]           # browser dashboard at http://localhost:8000 (start first;
+                                                # then e.g. DISPLAY=:99 scripts/cablebot.sh sim-mission for RViz in it)
   sim-run [--exit] [sim_scene:=...] [sim_cable_type:=rj45] # one command: starts the simulation and runs the whole mission
-  real-run [--exit] [velocity_scale:=0.1] # one command on the REAL UR5e: checks devices, asks before moving, then the whole mission
+  real-run [--exit] [velocity_scale:=0.1] # one command, REAL UR5e: checks devices, powers on, 5 s countdown, whole mission
   sim-mission [sim_scene:=cx,cy,cyaw,bx,by,byaw] # full mission, fake UR5e, rendered D435; no devices
   sim [launch arguments]                        # fake UR5e + gripper + table/PC + RViz; no devices
     execute:=true scene_ready:=true              # enable FAKE execution

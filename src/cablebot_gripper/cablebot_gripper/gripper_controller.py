@@ -15,6 +15,7 @@ from cablebot_interfaces.msg import GripperState, GripperTelemetry
 from cablebot_interfaces.srv import GripperControl
 from std_srvs.srv import Trigger
 from rcl_interfaces.msg import ParameterDescriptor
+from .fsr_close import close_until_fsr
 from .serial_transport import SerialTransport
 
 class GripperController(Node):
@@ -24,7 +25,15 @@ class GripperController(Node):
                                timeout=3.0, max_width=0.05, mock_object_width=0.015,
                                command_enabled=False, telemetry_timeout=1.0,
                                open_angle_deg=180.0, close_angle_deg=0.0,
-                               require_force_contact=False, use_fsr=True).items():
+                               require_force_contact=False, use_fsr=True,
+                               # CLOSE keeps closing past close_angle_deg in steps until the FSR reaches
+                               # fsr_close_threshold (raw ADC), up to close_limit_angle_deg, and gives up
+                               # when the reading has not changed for fsr_stall_time.
+                               close_until_fsr=False, fsr_close_threshold=700, close_step_deg=2.0,
+                               close_limit_angle_deg=0.0, fsr_stall_time=3.0, fsr_change_adc=10,
+                               # Below fsr_contact_adc the jaws have not reached the plug yet: wait
+                               # fsr_contact_time for a change instead of fsr_stall_time.
+                               fsr_contact_adc=30, fsr_contact_time=3.0).items():
             self.declare_parameter(key, value, ParameterDescriptor(
                 read_only=key == 'use_fsr',
                 description='Serial sensor selection; restart node to change' if key == 'use_fsr' else ''))
@@ -43,6 +52,7 @@ class GripperController(Node):
         self.fd = None
         self.transport = None
         self.last_telemetry = time.monotonic()
+        self.fsr_latest = None   # (monotonic time, raw ADC) of the last valid FSR sample
         self.telemetry_pub = self.create_publisher(GripperTelemetry, '/gripper/telemetry', 10)
         if self.mode == 'serial':
             self.fd = os.open(self.get_parameter('serial_device').value, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
@@ -131,6 +141,8 @@ class GripperController(Node):
                 msg.detail = 'MCU sensor mode differs from configured use_fsr'
             self.sensor_mode_matches = msg.sensor_mode_selected and msg.fsr_enabled == self.use_fsr
             self.last_telemetry = time.monotonic()
+            if msg.valid and msg.fsr_enabled and not msg.fault:
+                self.fsr_latest = (self.last_telemetry, raw)
             self.telemetry_pub.publish(msg)
         except (TypeError, ValueError, OverflowError):
             return
@@ -193,12 +205,45 @@ class GripperController(Node):
                 response.reason = 'CLOSE completed without required force contact (or legacy firmware)'
             if not response.success:
                 self.best_effort_stop()
+            elif command == 'CLOSE' and self.use_fsr and self.get_parameter('close_until_fsr').value:
+                response.reason = self.close_until_fsr(payload['angle_deg'])
         except Exception as ex:
             self.best_effort_stop()
             response.reason = str(ex)
         finally:
             self.lock.release()
         return response
+
+    def close_until_fsr(self, angle):
+        """After CLOSE: step further closed until the FSR reaches the threshold or stops changing.
+
+        Never a failure: the jaws hold wherever this ends, and the text says how it ended."""
+        value = lambda name: self.get_parameter(name).value
+        limit, step = float(value('close_limit_angle_deg')), abs(float(value('close_step_deg')))
+        opened = float(value('open_angle_deg'))
+        # The limit must lie beyond the close angle, away from the open angle.
+        if step <= 0 or not math.isfinite(limit) or (limit - angle) * (angle - opened) < 0:
+            limit = angle
+        timeout = value('timeout')
+        def send(target):
+            reply = self.transport.request(dict(cmd='CLOSE', angle_deg=float(target)), timeout)
+            if reply.get('ok') is not True or reply.get('completed') is not True:
+                raise RuntimeError('CLOSE step to %.1f deg not completed: %s' % (target, reply.get('error', reply)))
+            sample = self.fsr_latest
+            self.get_logger().info('CLOSE step to %.1f deg: FSR %s raw ADC' % (target, sample[1] if sample else 'unknown'))
+        def read():
+            sample = self.fsr_latest
+            return sample[1] if sample and time.monotonic() - sample[0] <= 0.5 else None
+        outcome, final, reading = close_until_fsr(send, read, float(angle), limit, step, int(value('fsr_close_threshold')),
+                                                  float(value('fsr_stall_time')), int(value('fsr_change_adc')),
+                                                  contact=int(value('fsr_contact_adc')),
+                                                  contact_time=float(value('fsr_contact_time')))
+        text = dict(reached='FSR threshold reached', stalled='FSR unchanged: stopped closing',
+                    limit='closing limit reached below the FSR threshold', no_fsr='no valid FSR reading: not closed further')[outcome]
+        reason = 'CLOSE: %s; FSR %s raw ADC (threshold %d), servo %.1f deg (close angle %.1f, limit %.1f)' % (
+            text, reading, value('fsr_close_threshold'), final, angle, limit)
+        self.get_logger().info(reason)
+        return reason
 
     def stop_servo(self, request, response):
         if not self.transport:

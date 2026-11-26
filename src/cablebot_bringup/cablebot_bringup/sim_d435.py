@@ -10,12 +10,13 @@ import math
 import numpy as np
 import rclpy
 from cv_bridge import CvBridge
-from geometry_msgs.msg import TransformStamped
+from geometry_msgs.msg import TransformStamped, WrenchStamped
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import Buffer, StaticTransformBroadcaster, TransformListener
+from cablebot_interfaces.msg import ConnectorDetection, PortDetection
 from cablebot_perception.cable_pose_estimator import rotation_matrix
 from cablebot_perception.synthetic_scene import SyntheticScene
 
@@ -23,11 +24,13 @@ OPTICAL = 'camera_color_optical_frame'
 
 
 def parse_scene(text):
-    """'cable_x,cable_y,cable_yaw_deg,box_x,box_y,box_yaw_deg' (metres, degrees)."""
+    """'cable_x,cable_y,cable_yaw_deg,box_x,box_y,box_yaw_deg[,box2_x,box2_y,box2_yaw_deg...]'
+    (metres, degrees). Returns the first six values and a list of extra boxes."""
     values = [float(v) for v in text.split(',')]
-    if len(values) != 6:
-        raise ValueError('sim_scene needs cable x,y,yaw and box x,y,yaw')
-    return values
+    if len(values) < 6 or len(values) % 3:
+        raise ValueError('sim_scene needs cable x,y,yaw and box x,y,yaw (then x,y,yaw per extra box)')
+    extra = [((values[i], values[i + 1]), math.radians(values[i + 2])) for i in range(6, len(values), 3)]
+    return values[:6], extra
 
 
 class SimD435(Node):
@@ -37,12 +40,26 @@ class SimD435(Node):
         self.declare_parameter('cable_type', 'usb_a')
         self.declare_parameter('labels', True)
         self.declare_parameter('rate', 10.0)
-        cx, cy, cyaw, bx, by, byaw = parse_scene(self.get_parameter('scene').value)
+        # Stand-in for the YOLO node: ground truth on /yolo/* in the optical frame, so the
+        # bridge, frames and mission can be tested without the trained model.
+        self.declare_parameter('fake_yolo', False)
+        self.declare_parameter('fake_yolo_cables', True)   # false: the stand-in YOLO misses every cable
+        # Stand-in for the UR5e wrist force sensor: force z drops when the finger tips press
+        # below the table (rest about -1.2 N, -3 N per mm), like the real readings. A held
+        # plug pressing on the box top or seating in a port pushes back too (plug_force).
+        self.declare_parameter('fake_wrench', True)
+        # Plug tip depth below the port opening where the plug bottoms out (stand-in wrench).
+        self.declare_parameter('port_seat_depth', 0.011)
+        # Real table height relative to the model's (stand-in wrench; real robot: about -4.3 mm).
+        self.declare_parameter('fake_table_z', 0.0)
+        (cx, cy, cyaw, bx, by, byaw), extra_boxes = parse_scene(self.get_parameter('scene').value)
         cyaw = math.radians(cyaw)
         kind = self.get_parameter('cable_type').value
         self.scene = SyntheticScene([dict(tip=(cx, cy), yaw=cyaw, type=kind)], (bx, by), math.radians(byaw),
-                                    labels=bool(self.get_parameter('labels').value))
+                                    labels=bool(self.get_parameter('labels').value), extra_boxes=extra_boxes)
         self.grasp_point = (cx - 0.028*math.cos(cyaw), cy - 0.028*math.sin(cyaw))
+        self.cable_tip = (cx, cy)
+        self.tip_from_tcp = 0.028
         self.taken = False
         self.size = (480, 640)
         self.intrinsics = (615.0, 615.0, 320.0, 240.0)
@@ -60,7 +77,16 @@ class SimD435(Node):
         self.color = self.create_publisher(Image, '/camera/camera/color/image_raw', qos_profile_sensor_data)
         self.depth = self.create_publisher(Image, '/camera/camera/aligned_depth_to_color/image_raw', qos_profile_sensor_data)
         self.info = self.create_publisher(CameraInfo, '/camera/camera/color/camera_info', qos_profile_sensor_data)
+        self.fake_yolo = bool(self.get_parameter('fake_yolo').value)
+        self.yolo_cable = self.create_publisher(ConnectorDetection, '/yolo/cable_pose', 10)
+        self.yolo_port = self.create_publisher(PortDetection, '/yolo/port_pose', 10)
+        # Stand-in YOLO plug position: 28 mm behind the tip (the mission's plug_tip_offset).
+        self.plug_centre = (cx - 0.028*math.cos(cyaw), cy - 0.028*math.sin(cyaw), 0.006)
+        self.kind = kind
         self.timer = self.create_timer(1.0/float(self.get_parameter('rate').value), self.publish)
+        if bool(self.get_parameter('fake_wrench').value):
+            self.wrench = self.create_publisher(WrenchStamped, '/force_torque_sensor_broadcaster/wrench', 10)
+            self.create_timer(0.01, self.publish_wrench)
         self.get_logger().warning('SIMULATED D435: rendered images, not a real camera')
 
     def publish(self):
@@ -71,6 +97,8 @@ class SimD435(Node):
             return
         if not self.taken and tcp.z < 0.06 and math.dist((tcp.x, tcp.y), self.grasp_point) < 0.03:
             self.taken = True
+            # Plug tip distance from where the gripper actually closed (along the plug).
+            self.tip_from_tcp = math.dist((tcp.x, tcp.y), self.cable_tip)
             self.scene.take_cable(0)
         r, p = t.transform.rotation, t.transform.translation
         image, depth = self.scene.render(self.size, self.intrinsics, rotation_matrix((r.x, r.y, r.z, r.w)),
@@ -86,10 +114,89 @@ class SimD435(Node):
         info.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
         for msg in (color_msg, depth_msg, info):
             msg.header.stamp, msg.header.frame_id = stamp, OPTICAL
+        if self.fake_yolo:
+            self.publish_fake_yolo(rotation_matrix((r.x, r.y, r.z, r.w)), np.array((p.x, p.y, p.z)), stamp)
         self.color.publish(color_msg)
         self.depth.publish(depth_msg)
         self.info.publish(info)
 
+    def publish_fake_yolo(self, rotation, translation, stamp):
+        """Visible ground truth as the YOLO node would publish it (optical frame, no orientation)."""
+        fx, fy, cx, cy = self.intrinsics
+
+        def optical(point):
+            local = rotation.T @ (np.asarray(point, float) - translation)
+            u, v = fx*local[0]/local[2] + cx, fy*local[1]/local[2] + cy
+            inside = local[2] > 0.1 and 0 <= u < self.size[1] and 0 <= v < self.size[0]
+            return local if inside else None
+
+        if not self.taken and self.get_parameter('fake_yolo_cables').value:
+            local = optical(self.plug_centre)
+            if local is not None:
+                msg = ConnectorDetection(connector_id='cable_1', connector_type=self.kind, confidence=0.9)
+                msg.header.stamp, msg.header.frame_id = stamp, OPTICAL
+                for pose in (msg.connector_pose, msg.grasp_pose):
+                    pose.position.x, pose.position.y, pose.position.z = map(float, local)
+                    pose.orientation.w = 1.0
+                self.yolo_cable.publish(msg)
+        s = self.scene
+        every = [(number, kind, offset, center, yaw) for number, (center, yaw) in enumerate(s.boxes)
+                 for kind, offset in s.ports]
+        for index, (number, kind, offset, center, yaw) in enumerate(every):
+            point = (center[0] + offset*math.cos(yaw), center[1] + offset*math.sin(yaw), s.box_top)
+            local = optical(point)
+            if local is None:
+                continue
+            msg = PortDetection(port_id='port_%d' % (index + 1), connector_type=kind, confidence=0.9)
+            msg.header.stamp, msg.header.frame_id = stamp, OPTICAL
+            msg.pose.position.x, msg.pose.position.y, msg.pose.position.z = map(float, local)
+            msg.pose.orientation.w = 1.0
+            self.yolo_port.publish(msg)
+
+    def plug_force(self, tip):
+        """Upward push (N) on a held plug tip: the box top resists it except over a port
+        opening (within 1 mm), where the plug slides in with light friction until it seats."""
+        s = self.scene
+        h = s.box_top
+        if tip[2] >= h:
+            return 0.0
+        depth = h - tip[2]
+        for center, yaw in s.boxes:
+            c, n = math.cos(yaw), math.sin(yaw)
+            dx, dy = tip[0] - center[0], tip[1] - center[1]
+            along, across = dx*c + dy*n, -dx*n + dy*c
+            if abs(along) > s.box_size[0]/2 or abs(across) > s.box_size[1]/2:
+                continue
+            for _, offset in s.ports:
+                if math.hypot(along - offset, across) < 0.001:
+                    seat = float(self.get_parameter('port_seat_depth').value)
+                    # Contact springs from the opening on (real USB-A: ~7 N over 12 mm), then the seat.
+                    return 1.5 + 300.0*depth + 50000.0*max(0.0, depth - seat)
+            return 50000.0*depth   # plastic box top: stiff
+        return 0.0
+
+    def publish_wrench(self):
+        try:
+            tcp = self.tf.lookup_transform('base_link', 'gripper_tcp', Time()).transform
+            tool = self.tf.lookup_transform('base_link', 'tool0', Time()).transform.rotation
+        except Exception:
+            return
+        p, r = tcp.translation, tcp.rotation
+        table = float(self.get_parameter('fake_table_z').value)
+        press = max(0.0, table - (p.z - 0.010))   # finger tips 10 mm below the TCP
+        up = 3000.0*press
+        if self.taken:
+            # Held plug tip along TCP -x, as far from the TCP as where the gripper closed.
+            tip = np.array((p.x, p.y, p.z)) + rotation_matrix((r.x, r.y, r.z, r.w)) @ np.array((-self.tip_from_tcp, 0.0, 0.0))
+            up += self.plug_force(tip)
+        # Sensor frame = tool0: rotate the upward base-frame force into it; -1.2 N rest offset.
+        f = rotation_matrix((tool.x, tool.y, tool.z, tool.w)).T @ np.array((0.0, 0.0, up))
+        f += np.random.normal(0.0, 0.15, 3)
+        msg = WrenchStamped()
+        msg.header.stamp, msg.header.frame_id = self.get_clock().now().to_msg(), 'tool0_controller'
+        msg.wrench.force.x, msg.wrench.force.y = float(f[0]), float(f[1])
+        msg.wrench.force.z = float(f[2]) - 1.2
+        self.wrench.publish(msg)
 
 def main(args=None):
     rclpy.init(args=args)
