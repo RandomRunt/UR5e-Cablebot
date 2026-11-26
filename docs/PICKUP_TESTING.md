@@ -138,6 +138,16 @@ and adds every other box to the planning scene as an obstacle (`port_box_2`, ...
 measured). If the approach to the box in use cannot be planned, it tries the next nearest box
 before the home-and-rescan of `box_rescans`. The log shows `2 port boxes in view; using box 1 ...`.
 
+Which box (since 2026-11-26): once the close-up of the cable has fixed its type, the mission uses the
+nearest box that showed an open port of that type at the scan (`Using port box 2: it has the open
+usb_a port`), or the box holding the port chosen on the map. Above the box, the close-up's port
+labels are the truth: each port is what most close-up frames call it. A port chosen on the map that
+turns out to be the other type is replaced by the nearest open port of the right type on that box.
+If the box shows ports but no open one of the right type, the mission does not insert: it goes home
+with the plug, scans again and goes to the nearest other box with a right port
+(`... home and scan for the nearest usb_a port (1/2)`, counted in `box_rescans`); with no such box it
+fails with that reason.
+
 - Each box must be completely inside the camera view at home and stand apart from the other:
   boxes that touch read as one block of the wrong size and neither is detected. Leave a gap
   of a few centimetres.

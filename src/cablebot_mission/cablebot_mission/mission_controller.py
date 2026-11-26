@@ -41,6 +41,11 @@ from .targets import ChoiceConflict, NothingLeft, Targets, leftmost_key
 class InsertionCheckFailed(RuntimeError):
     """The force check found the plug not seated; the plug was lifted back out. Not retried."""
 
+class WrongPorts(RuntimeError):
+    """The close-up of the port box shows ports, but no open one of the cable's type: look
+    for the right port from home again instead of retrying the same view."""
+
+
 class MissionController(Node):
     def __init__(self):
         super().__init__('mission_controller')
@@ -546,16 +551,24 @@ class MissionController(Node):
                 sites.append((xy[0], xy[1], kind))
         self.scan_ports = sites
 
+    def box_rejected(self, box):
+        """True for a box whose close-up showed no open port for this cable."""
+        return any(math.dist((box.pose.position.x, box.pose.position.y), xy) <= 0.05
+                   for xy in getattr(self, 'rejected_boxes', []))
+
     def box_for_cable(self):
         """With several boxes in view: use the one that has the chosen port, else the nearest
-        one with an open port of the cable's type (from the scan). One box, or none matching: no change."""
-        if len(self.box_candidates) < 2:
-            return
+        one with an open port of the cable's type (from the scan). One box, or none matching: no change.
+        Boxes whose close-up showed no right port are skipped. Returns True when a box matched."""
         selection = self.targets.selection
         sites = getattr(self, 'scan_ports', [])
         wanted = None
+        if len(self.box_candidates) < 2 and not getattr(self, 'rejected_boxes', []):
+            return True
         for index, box in enumerate(self.box_candidates):   # nearest the base first
-            if selection:
+            if self.box_rejected(box):
+                continue
+            if selection and not getattr(self, 'rejected_boxes', []):
                 match = self.on_box((selection['port']['x'], selection['port']['y']), box)
             else:
                 # An open port of the cable's type: not filled, and not too close to a filled one.
@@ -571,6 +584,40 @@ class MissionController(Node):
             self.get_logger().info('Using port box %d: it has the %s' % (
                 wanted + 1, 'chosen port' if selection else 'open ' + self.connector_type + ' port'))
             self.choose_box(self.box_candidates, wanted)
+        return wanted is not None
+
+    def rescan_for_port(self, stage, reason, report=None):
+        """Plug in hand above a box without a right port: remember that, go home, scan again
+        and go to the nearest other box with an open port of the cable's type."""
+        done = getattr(self, 'rescans_done', 0)
+        limit = max(0, int(self.param('box_rescans')))
+        if done >= limit:
+            raise RuntimeError(f'{reason}; no right port found after {done} rescans from home')
+        self.rescans_done = done + 1
+        if self.box is not None:
+            self.rejected_boxes = getattr(self, 'rejected_boxes', []) + [
+                (self.box.pose.position.x, self.box.pose.position.y)]
+        text = f'{reason}; home and scan for the nearest {self.connector_type} port ({done + 1}/{limit})'
+        self.get_logger().warn(text)
+        if report:
+            report(text)
+        self.call(self.named, MoveToNamed.Request(name='home', execute=True))
+        end = time.monotonic() + float(self.param('home_wait'))
+        while time.monotonic() < end:
+            if self.cancel.is_set():
+                raise RuntimeError('Stopped while waiting at home for the port rescan')
+            time.sleep(0.1)
+        after = self.get_clock().now().nanoseconds
+        self.scan_with_fallback(need_cable=False)
+        time.sleep(1.0)   # a few more frames of port labels
+        self.remember_scan_ports(after)
+        if not self.box_for_cable() or self.box_rejected(self.box):
+            raise RuntimeError(f'{reason}; the rescan from home shows no other port box with an open '
+                               f'{self.connector_type} port')
+        self.port = None
+        self.sequence.index = STEPS.index('move_fixture')
+        self.publish_status()
+        return f'{stage}: wrong ports on that box; rescanned from home; next={self.sequence.next_step}'
 
     def as_base(self, header, point):
         """Point in the mission frame. Detections normally arrive in it already."""
@@ -650,26 +697,49 @@ class MissionController(Node):
         return (tr.x, tr.y, tr.z), q_normalise((r.x, r.y, r.z, r.w))
 
     def detected_port(self, after_ns):
+        """The port to use, from the close-up of the box: its labels are the truth (nearer and
+        sharper than the scan from home), each port being what most close-up frames call it.
+
+        A port chosen on the map is used when the close-up agrees it is the cable's type;
+        otherwise the nearest open port of the right type on this box. Without a choice: the
+        leftmost open one. No right port on this box although ports are seen: WrongPorts."""
         position = lambda m: (m.pose.position.x, m.pose.position.y)
+        kind = self.connector_type
+        right = lambda m: (m.connector_type == kind and self.on_box(m) and self.targets.available(position(m))
+                           and self.port_type_at(position(m), after_ns) == kind)
         selection = self.targets.selection
+        found = None
+        key = leftmost_key
         if selection:
-            # The chosen port, whatever it is labelled now; then re-check it.
-            msg, x, y = self.observe('chosen port', self.ports, position, after_ns,
-                                     near=(selection['port']['x'], selection['port']['y']))
-            if msg.connector_type != self.connector_type:
-                raise ChoiceConflict(f'the chosen port now looks like {msg.connector_type}, '
-                                     f'the gripper holds a {self.connector_type} cable', 'port')
-            if self.targets.is_closed((x, y)):
-                raise ChoiceConflict('the chosen port is already closed', 'port')
-            if self.targets.too_close((x, y)):
-                raise ChoiceConflict('the chosen port is too close to a filled port', 'port')
-        else:
-            # The leftmost open port (dashboard map) on the box in use, away from filled ones.
-            msg, x, y = self.observe('free %s port' % self.connector_type, self.ports, position, after_ns,
-                                     accept=lambda m: (m.connector_type == self.connector_type and self.on_box(m)
-                                                       and self.targets.available(position(m))
-                                                       and self.port_type_at(position(m), after_ns) == self.connector_type),
-                                     key=leftmost_key)
+            chosen = (selection['port']['x'], selection['port']['y'])
+            try:
+                msg, x, y = self.observe('chosen port', self.ports, position, after_ns, near=chosen)
+                seen = self.port_type_at((x, y), after_ns)
+            except RuntimeError:
+                msg, seen = None, None
+            if msg is not None and seen == kind:
+                if self.targets.is_closed((x, y)):
+                    raise ChoiceConflict('the chosen port is already closed', 'port')
+                if self.targets.too_close((x, y)):
+                    raise ChoiceConflict('the chosen port is too close to a filled port', 'port')
+                found = (msg, x, y)
+            else:
+                self.get_logger().warn('Close-up: the chosen port %s; looking for the nearest open %s port' % (
+                    'is not seen' if msg is None else f'is a {seen} port, the gripper holds a {kind} cable', kind))
+                key = lambda p: math.dist(p, chosen)
+        if found is None:
+            try:
+                found = self.observe('free %s port' % kind, self.ports, position, after_ns, accept=right, key=key)
+            except RuntimeError:
+                if self.cancel.is_set():
+                    raise
+                others = {self.port_type_at(position(m), after_ns) for m in list(self.ports)
+                          if self.fresh(m, after_ns) and self.on_box(m)} - {None}
+                if others:
+                    raise WrongPorts('the close-up of port box %d shows no open %s port (it shows: %s)' % (
+                        self.box_index + 1, kind, ', '.join(sorted(others))))
+                raise
+        msg, x, y = found
         self.port_detected = ((x, y), msg.connector_type)
         o = msg.pose.orientation
         return (x, y, msg.pose.position.z), q_normalise((o.x, o.y, o.z, o.w))
@@ -1268,6 +1338,7 @@ class MissionController(Node):
                 raise ChoiceConflict(f"the chosen cable now looks like {msg.connector_type} "
                                      f"(chosen as {selection['cable']['type']})", 'cable')
             self.rescans_done = 0   # new cable: box rescans count from zero
+            self.rejected_boxes = []
             self.remember_scan_ports()
             self.cable_scan = msg
             self.grasp = self.grasp_in_base(msg)
@@ -1457,6 +1528,8 @@ class MissionController(Node):
                 if isinstance(ex, (ChoiceConflict, NothingLeft)):
                     raise   # the operator chooses again / nothing to retry
                 reason = str(ex)
+                if isinstance(ex, WrongPorts) and not self.cancel.is_set():
+                    return self.rescan_for_port(stage, reason, report)
                 if (self.cancel.is_set() or self.sequence.failed or isinstance(ex, InsertionCheckFailed)
                         or (give_up and give_up(ex))):
                     raise
@@ -1640,6 +1713,7 @@ class MissionController(Node):
         self.cable_scan = self.port = self.grasp = self.seated = self.connector_type = None
         self.port_detected = None
         self.rescans_done = 0
+        self.rejected_boxes = []
 
     def clear_state(self, response, full):
         if not self.lock.acquire(blocking=False):
