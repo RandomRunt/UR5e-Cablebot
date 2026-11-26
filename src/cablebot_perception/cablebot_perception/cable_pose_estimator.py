@@ -228,14 +228,28 @@ class CablePoseEstimator(Node):
         """The depth-detected box under a point (any of several boxes; None if the point is on
         none), or without depth boxes one estimated from the two port types seen together."""
         scene = self.recent_scene()
+        memory = getattr(self, 'box_memory', [])
         if scene is not None and scene.get('boxes'):
             for box in scene['boxes']:
                 if xy is not None:
                     lx, ly = to_local(np.array((xy[0], xy[1])), box['center'], box['yaw'])
                     if abs(lx) > box['size'][0]/2 + 0.03 or abs(ly) > box['size'][1]/2 + 0.03:
                         continue
-                return dict(center=tuple(box['center']), yaw=box['yaw'], top=box['top'], size=box['size'],
-                            confidence=box['confidence'])
+                found = dict(center=tuple(box['center']), yaw=box['yaw'], top=box['top'], size=box['size'],
+                             confidence=box['confidence'])
+                # Remember it: with the camera straight above one port the box is partly out of
+                # view and not detected, but it has not moved.
+                memory = [(t, m) for t, m in memory if math.dist(m['center'], found['center']) > 0.05]
+                self.box_memory = memory + [(self.now_s(), found)]
+                return found
+        if xy is not None:
+            for t, box in reversed(memory):
+                if self.now_s() - t > 20.0:
+                    continue
+                lx, ly = to_local(np.array((xy[0], xy[1])), box['center'], box['yaw'])
+                if abs(lx) <= box['size'][0]/2 + 0.03 and abs(ly) <= box['size'][1]/2 + 0.03:
+                    return box
+        if scene is not None and scene.get('boxes'):
             return None
         age = float(self.get_parameter('yolo_max_age').value)
         ports = [xyz for t, xyz in self.recent_ports.values() if self.now_s() - t <= age]

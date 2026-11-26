@@ -231,6 +231,41 @@ next run starts there (the same session already reuses it). A plug inserted from
 (`PLUG TURNED 180 DEG`) is usually upside down and is not found by the search. Each search
 press takes about 2-3 s (sim). The grip-to-tip distance is `plug_tip_offset` - `grasp_tip_shift`.
 
+### Second look from straight above the port (`refine_port`)
+
+After `observe_ports` (camera centred above the box) the arm moves sideways so the camera is straight
+above the chosen port and looks again. Seen at an angle, a depth error at the port (its opening is a
+hole) moves it sideways; from straight above it does not. The log shows what changed:
+`Port from straight above: (0.5430, 0.3808), +2.0, +3.8 mm from the box view`, then the new insertion
+target. Only x and y change. If the second look is more than `port_refine_max` (12 mm) away, the move
+is blocked or nothing is detected, the first position is kept with a warning. `port_refine: false`
+removes the extra look; `port_refine_height` lowers the camera for it (0 = same height as the box view).
+`port_offset` and `port_offset_outward` are still added on top: if the log shows the refinement
+already supplies the correction they were set for, set them to 0.
+
+### Depth camera at the insertion
+
+The idea: with the plug in a port the D435 sits at a fixed place relative to the box, so the depth
+it reads there should repeat. The mission listens to the aligned depth image during `insert` only.
+
+- `insertion_depth_record: true`: just before the first press it logs `Depth before the press: ...`
+  and, after every insertion the force check accepts, `Depth with the plug in the port: ...`, and
+  appends that reading to `insertion_depth_history` (`~/.ros/cablebot_insertion_depth.jsonl`, one
+  JSON line per insertion: plug type, side, centre depth, a 3 x 3 grid of depths, the camera's
+  viewing direction, the shift the search found).
+- References are kept per plug type and per insertion side (far / robot): USB-A and RJ45 never share
+  one.
+- `insertion_depth_correct: false` (default): the log shows the difference from the history but
+  nothing moves. Set it to `true` to start the press shifted along the camera's viewing direction by
+  that difference. It is applied only with at least `insertion_depth_min_samples` (3) stored
+  insertions of that type and side, a history that repeats within `insertion_depth_max_spread`
+  (1.5 mm), a difference of at most `insertion_depth_max_correction` (5 mm) and a camera that looks
+  sideways at that pose; otherwise the log says why not. The force check and the search are unchanged.
+- Before switching it on, read a few `Depth ...` lines: the "before" and "in the port" readings of
+  good insertions should agree within a millimetre or two, and the `valid` percentage should be high
+  (the D435 reads nothing closer than roughly 10 cm).
+- A wrongly accepted insertion puts a wrong reading in the history: delete that line from the file.
+
 ### Stage retries
 
 If a mission stage fails, the mission controller tries it again up to `stage_retries` times (3, so 4

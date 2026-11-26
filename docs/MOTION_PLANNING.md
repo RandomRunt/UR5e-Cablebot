@@ -137,6 +137,7 @@ may lie in any orientation within the view from home.
 | 8 | `lift` | Straight up, then back above the cable |
 | 9 | `move_fixture` | Waypoint 2: camera centred above the box from the scan, gripper still pointing down |
 | 10 | `observe_ports` | D435 close-up: refine the box, locate the port for this plug type |
+| 10b | `refine_port` | D435 straight above the chosen port: x, y of the port replaced when the second look agrees within 12 mm (added 2026-11-26; later rows keep their old numbers) |
 | 11 | `move_insert` | The gripper turns once, here, to straight above the port. Each of the two headings is planned first, and a blocked one is never started |
 | 12 | `pre_insert` | Straight down to 5 mm above the port |
 | 13 | `insert` | Only plug ↔ box contact allowed; slow straight line (1 % speed) to 10 mm deep |

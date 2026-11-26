@@ -33,6 +33,7 @@ from cablebot_interfaces.srv import GripperControl, MoveToNamed, MoveToPose, Sel
 from moveit_msgs.msg import CollisionObject, PlanningScene
 from moveit_msgs.srv import ApplyPlanningScene
 from shape_msgs.msg import SolidPrimitive
+from . import depth_reference
 from .geometry import make_pose, pick_tool_q, plug_tip_yaw, port_tcp_pose, q_multiply, q_normalise, q_rotate
 from .sequence import STEPS, Sequence
 from .targets import ChoiceConflict, NothingLeft, Targets, leftmost_key
@@ -59,6 +60,10 @@ class MissionController(Node):
                         observation_samples=3, cable_match_distance=0.06,
                         waypoint_height=0.18,       # m, TCP above the cable before the close-up
                         port_view_height=0.32,      # m, camera above the box top for the port check
+                        # refine_port: a second look with the camera straight above the chosen
+                        # port (camera height above the box top; 0 = port_view_height). A result
+                        # further than port_refine_max from the first one is not used.
+                        port_refine=True, port_refine_height=0.0, port_refine_max=0.012,
                         port_source='detection',    # or 'urdf' (fixed frames, port_frame_*)
                         gripper_interface='action', # or 'control' (/gripper/control OPEN/CLOSE)
                         update_planning_scene=True,
@@ -104,6 +109,9 @@ class MissionController(Node):
                         # m added to the port target away from the robot base, along whichever base
                         # axis (x or y) the port is further out on (not radially).
                         port_offset_outward=0.0,
+                        # Per plug type, added to the two above (the cable's close-up type decides).
+                        port_offset_usb_a=[0.0, 0.0], port_offset_rj45=[0.0, 0.0],
+                        port_offset_outward_usb_a=0.0, port_offset_outward_rj45=0.0,
                         # Insert from the robot side instead of the far side, per connector
                         # type, when the plug arrives the wrong way round (keying is not detected).
                         port_flip_usb_a=False, port_flip_rj45=False,
@@ -133,6 +141,14 @@ class MissionController(Node):
                         insertion_seat_tolerance=0.003, # m: seated if it stops within this of insertion_depth
                         insertion_min_depth_usb_a=0.0, insertion_min_depth_rj45=0.0,
                         insertion_surface_force_usb_a=0.0, insertion_surface_force_rj45=0.0,   # N; 0 = the stop force
+                        # Depth camera at the insertion (depth_reference.py): each successful insertion
+                        # stores the depth reading; with insertion_depth_correct the next ones start
+                        # shifted along the camera's view by the difference from that history.
+                        insertion_depth_record=False, insertion_depth_correct=False,
+                        insertion_depth_topic='/camera/camera/aligned_depth_to_color/image_raw',
+                        insertion_depth_history='~/.ros/cablebot_insertion_depth.jsonl',
+                        insertion_depth_min_samples=3, insertion_depth_max_spread=0.0015,
+                        insertion_depth_max_correction=0.005,
                           # m; 0 = general rules only
                         insertion_search_fine_radius=0.004, insertion_search_coarse_step=0.001,  # configs: 2 mm, then 2 mm steps to 8 mm
                         insertion_search_extra=0.002,   # m: searched past insertion_depth for the seating stop
@@ -828,6 +844,63 @@ class MissionController(Node):
         o = msg.pose.orientation
         return (x, y, msg.pose.position.z), q_normalise((o.x, o.y, o.z, o.w))
 
+    def set_port_target(self, detected, q):
+        """Insertion target = the detected port + port_offset + port_offset_outward, each the
+        general value plus the one for this plug type (port_offset_<type>, port_offset_outward_<type>)."""
+        self.port_raw = (tuple(float(v) for v in detected), q)
+        dx, dy = (float(v) for v in self.param('port_offset'))
+        x, y, z = self.port_raw[0]
+        outward = float(self.param('port_offset_outward'))
+        if self.connector_type in ('usb_a', 'rj45'):
+            ex, ey = (float(v) for v in self.param('port_offset_' + self.connector_type))
+            dx, dy = dx + ex, dy + ey
+            outward += float(self.param('port_offset_outward_' + self.connector_type))
+        if abs(x) >= abs(y):
+            dx += math.copysign(outward, x)
+        else:
+            dy += math.copysign(outward, y)
+        self.port = ((x + dx, y + dy, z), q)
+        self.get_logger().info('%s port at (%.4f, %.4f, %.3f), insertion target (%.4f, %.4f): %s offsets %+.1f, %+.1f mm '
+                               '(incl. %.1f mm outward along %s)' % (
+                                   self.connector_type, x, y, z, x + dx, y + dy, self.connector_type, 1000*dx, 1000*dy,
+                                   1000*outward, 'x' if abs(x) >= abs(y) else 'y'))
+
+    def refine_port(self):
+        """A second look with the D435 straight above the chosen port.
+
+        From above the box centre a port is seen at an angle, so an error in its depth (the
+        opening is a hole) or in the box height shifts it sideways; from straight above it
+        does not. Only x and y are replaced; height and direction stay from the box view. Any
+        problem here keeps the first estimate: this stage never fails the mission."""
+        raw = getattr(self, 'port_raw', None)
+        if not self.param('port_refine') or self.param('port_source') == 'urdf' or raw is None or self.box is None:
+            return
+        (x0, y0, z0), q = raw
+        try:
+            height = float(self.param('port_refine_height'))
+            self.move_to(self.above_box_pose(point=(x0, y0), view_height=height if height > 0.0 else None),
+                         cartesian=True)
+            time.sleep(0.4)
+            after = self.get_clock().now().nanoseconds
+            # The port nearest the first estimate, whatever it is labelled now.
+            msg, x, y = self.observe('port from straight above', self.ports,
+                                     lambda m: (m.pose.position.x, m.pose.position.y), after, near=(x0, y0))
+        except RuntimeError as ex:
+            if self.cancel.is_set():
+                raise
+            self.get_logger().warn(f'Port not refined from above ({ex}); keeping the box-view position')
+            return
+        moved = math.dist((x, y), (x0, y0))
+        if moved > float(self.param('port_refine_max')):
+            self.get_logger().warn('From straight above the nearest port is %.1f mm from the box-view position '
+                                   '(limit %.1f): not used' % (1000*moved, 1000*self.param('port_refine_max')))
+            return
+        self.get_logger().info('Port from straight above: (%.4f, %.4f), %+.1f, %+.1f mm from the box view'
+                               % (x, y, 1000*(x - x0), 1000*(y - y0)))
+        if self.port_detected:
+            self.port_detected = ((x, y), self.port_detected[1])
+        self.set_port_target((x, y, z0), q)
+
     def tcp_at_port(self, tip_height, q=None, shift=(0.0, 0.0)):
         """TCP pose with the plug tip tip_height above the port opening (shift: m in base x, y).
 
@@ -870,9 +943,12 @@ class MissionController(Node):
         tr, r = t.transform.translation, t.transform.rotation
         return (tr.x, tr.y, tr.z), q_normalise((r.x, r.y, r.z, r.w))
 
-    def above_box_pose(self):
-        """Waypoint 2: gripper orientation unchanged, D435 centred above the port box."""
+    def above_box_pose(self, point=None, view_height=None):
+        """Waypoint 2: gripper orientation unchanged, D435 centred above the port box (or above
+        `point`, an (x, y) on its top, at view_height above the top)."""
         p = self.box.pose.position
+        if point is not None:
+            p = type(p)(x=float(point[0]), y=float(point[1]), z=p.z)
         try:
             tcp, q = self.tcp_now()
             t = self.tf.lookup_transform(self.param('frame'), self.param('camera_frame'), rclpy.time.Time())
@@ -881,7 +957,7 @@ class MissionController(Node):
         except Exception:
             # No robot model publishing TF (the pure mock backend).
             offset, q = (0.0, 0.0, 0.0), tuple(self.param('tool_quaternion'))
-        height = p.z + self.param('port_view_height')
+        height = p.z + (view_height if view_height else self.param('port_view_height'))
         return self.stamped(make_pose((p.x - offset[0], p.y - offset[1], height - offset[2]), q))
 
     def above_cable_pose(self, height=None):
@@ -1273,6 +1349,7 @@ class MissionController(Node):
         depth, tolerance = self.param('insertion_depth'), self.param('insertion_seat_tolerance')
         mm = lambda v: 1000.0*v if v is not None and math.isfinite(v) else float('nan')
         learned = getattr(self, 'learned_shift', (0.0, 0.0))
+        learned = self.depth_start_shift(learned)
         extra = self.param('insertion_search_extra')
         # From align height (with a learned shift, first across at that height), down past the
         # expected seat by insertion_first_reach: the real tip height is not measured.
@@ -1362,6 +1439,113 @@ class MissionController(Node):
             text += ('; found %+.1f, %+.1f mm from the target: set port_offset: [%.4f, %.4f] to start there'
                      % (1000*shift[0], 1000*shift[1], offset[0] + shift[0], offset[1] + shift[1]))
         self.get_logger().info('Inserted (force check): ' + text)
+        self.depth_store(shift)
+
+    # --- depth camera at the insertion (depth_reference.py) ------------------------------
+    def depth_open(self):
+        """Listen to the depth image for the insert stage only (it is a heavy topic)."""
+        self.depth_image = None
+        self.depth_pre = None
+        self.depth_sub = None
+        if not (self.param('insertion_depth_record') or self.param('insertion_depth_correct')):
+            return
+        from rclpy.qos import qos_profile_sensor_data
+        from sensor_msgs.msg import Image
+        def keep(msg):
+            self.depth_image = (time.monotonic(), msg)
+        self.depth_sub = self.create_subscription(Image, self.param('insertion_depth_topic'), keep,
+                                                  qos_profile_sensor_data, callback_group=self.group)
+
+    def depth_close(self):
+        if getattr(self, 'depth_sub', None) is not None:
+            self.destroy_subscription(self.depth_sub)
+        self.depth_sub = self.depth_image = None
+
+    def depth_read(self, wait=3.0):
+        """Signature of a depth image taken from now on (the arm is still), with the camera's
+        viewing direction in the mission frame; None without an image."""
+        if getattr(self, 'depth_sub', None) is None:
+            return None
+        start = time.monotonic()
+        while time.monotonic() - start < wait and not self.cancel.is_set():
+            image = self.depth_image
+            if image is not None and image[0] > start + 0.15:   # taken after the arm stopped
+                msg = image[1]
+                try:
+                    reading = depth_reference.signature(depth_reference.decode(
+                        msg.encoding, msg.height, msg.width, msg.step, msg.data, bool(msg.is_bigendian)))
+                    r = self.tf.lookup_transform(self.param('frame'), msg.header.frame_id,
+                                                 rclpy.time.Time()).transform.rotation
+                    axis = q_rotate(q_normalise((r.x, r.y, r.z, r.w)), (0.0, 0.0, 1.0))
+                    reading['axis'] = [round(float(v), 3) for v in axis]
+                    return reading
+                except Exception as ex:
+                    self.get_logger().warn(f'Depth reading not usable: {ex}')
+                    return None
+            time.sleep(0.03)
+        self.get_logger().warn('No depth image on %s: insertion depth not read' % self.param('insertion_depth_topic'))
+        return None
+
+    def depth_start_shift(self, learned):
+        """Before the first press, at align height above the target: read the depth, compare it
+        with the history of successful insertions and, when allowed, start shifted along the
+        camera's view by the difference. Returns the sideways shift (m, base x/y) to start at."""
+        self.depth_pre = pre = self.depth_read()
+        if pre is None:
+            return learned
+        history = depth_reference.History(self.param('insertion_depth_history'))
+        side = getattr(self, 'insert_side', 'unknown')
+        reference, spread, count = history.reference(self.connector_type, side)
+        value, reason = depth_reference.correction(
+            pre['centre'], reference, spread, count, int(self.param('insertion_depth_min_samples')),
+            float(self.param('insertion_depth_max_spread')), float(self.param('insertion_depth_max_correction')))
+        text = 'Depth before the press: %s (%.0f%% valid)' % (
+            'none' if pre['centre'] is None else '%.1f mm' % (1000*pre['centre']), 100*pre['valid'])
+        if reference is not None:
+            text += '; %d successful %s insertion(s) from the %s side read %.1f +/- %.1f mm' % (
+                count, self.connector_type, side, 1000*reference, 1000*spread)
+        ax, ay, az = pre['axis']
+        flat = math.hypot(ax, ay)
+        if value is None:
+            self.get_logger().info(f'{text}; no correction ({reason})')
+            return learned
+        if not self.param('insertion_depth_correct'):
+            self.get_logger().info('%s; the difference is %+.1f mm along the camera view (insertion_depth_correct is '
+                                   'off: not applied)' % (text, 1000*value))
+            return learned
+        if flat < 0.8:
+            self.get_logger().info(f'{text}; no correction (the camera does not look sideways here: axis {pre["axis"]})')
+            return learned
+        ux, uy = ax/flat, ay/flat
+        # Along the view: the depth difference. Across it: what the search learnt before.
+        across = learned[0]*(-uy) + learned[1]*ux
+        shift = (value*ux + across*(-uy), value*uy + across*ux)
+        self.get_logger().info('%s; starting %+.1f, %+.1f mm from the target (%.1f mm along the camera view)' % (
+            text, 1000*shift[0], 1000*shift[1], 1000*value))
+        return shift
+
+    def depth_store(self, shift):
+        """After a successful insertion, with the plug in the port: store what the camera reads."""
+        if getattr(self, 'depth_sub', None) is None or not self.param('insertion_depth_record'):
+            return
+        seated = self.depth_read()
+        if seated is None:
+            return
+        record = dict(type=self.connector_type, side=getattr(self, 'insert_side', 'unknown'),
+                      seated=seated, before=self.depth_pre,
+                      found_shift=[round(float(v), 4) for v in shift])
+        try:
+            if self.port is not None:
+                record['port'] = [round(float(v), 4) for v in self.port[0]]
+            if self.box is not None:
+                o = self.box.pose.orientation
+                record['box_yaw_deg'] = round(math.degrees(2*math.atan2(o.z, o.w)), 1)
+            depth_reference.History(self.param('insertion_depth_history')).append(record)
+            self.get_logger().info('Depth with the plug in the port: %s (%.0f%% valid); stored in %s' % (
+                'none' if seated['centre'] is None else '%.1f mm' % (1000*seated['centre']), 100*seated['valid'],
+                self.param('insertion_depth_history')))
+        except Exception as ex:
+            self.get_logger().warn(f'Insertion depth not stored: {ex}')
 
     def descend_to_contact(self):
         """Straight down until the finger tips touch the table, stop there (optional back-off) and grip."""
@@ -1535,17 +1719,9 @@ class MissionController(Node):
                     self.box_candidates[self.box_index] = self.box
                 self.update_scene(self.box)
                 self.port = self.detected_port(self.depth_after_ns)
-            dx, dy = (float(v) for v in self.param('port_offset'))
-            x, y, z = self.port[0]
-            outward = float(self.param('port_offset_outward'))
-            if abs(x) >= abs(y):
-                dx += math.copysign(outward, x)
-            else:
-                dy += math.copysign(outward, y)
-            self.port = ((x + dx, y + dy, z), self.port[1])
-            self.get_logger().info('%s port at (%.3f, %.3f, %.3f), insertion target (%.3f, %.3f) with port_offset '
-                                   'and %.1f mm outward along %s' % (self.connector_type, x, y, z, x + dx, y + dy,
-                                                                    1000*outward, 'x' if abs(x) >= abs(y) else 'y'))
+            self.set_port_target(self.port[0], self.port[1])
+        elif stage == 'refine_port':
+            self.refine_port()
         elif stage == 'move_insert':
             # Turn the gripper once, high above the port; the rest is straight down. Tried in
             # order, each tested plan-only first so a blocked one never starts moving:
@@ -1577,6 +1753,7 @@ class MissionController(Node):
                 self.used_clearance = clearance
                 self.straight_checked = line
                 side = 'far' if (k == 0) != bool(self.param('port_flip_' + self.connector_type)) else 'robot'
+                self.insert_side = side
                 self.get_logger().info('Inserting %s from the %s side%s; %s' % (
                     self.connector_type, side, '' if k == 0 else ' (preferred side unreachable: PLUG TURNED 180 DEG)',
                     'staging %.0f mm above, straight descent checked' % (1000*clearance) if line
@@ -1601,6 +1778,7 @@ class MissionController(Node):
             self.call(self.contact, SetBool.Request(data=True))
             self.seated = self.tcp_at_port(-self.param('insertion_depth'))
             try:
+                self.depth_open()
                 if self.param('insertion_force_check'):
                     self.force_insert()
                 else:
@@ -1609,6 +1787,8 @@ class MissionController(Node):
             except Exception:
                 self.contact.call_async(SetBool.Request(data=False))
                 raise
+            finally:
+                self.depth_close()
         elif stage == 'release':
             self.grip(self.param('open_width'))
             self.holding = False
@@ -1834,6 +2014,7 @@ class MissionController(Node):
         """Per-cable state; the scene box and closed ports stay."""
         self.cable_scan = self.port = self.grasp = self.seated = self.connector_type = None
         self.port_detected = None
+        self.port_raw = None
         self.rescans_done = 0
         self.rejected_boxes = []
 
