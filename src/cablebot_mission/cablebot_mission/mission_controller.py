@@ -507,15 +507,70 @@ class MissionController(Node):
                 len(boxes), index + 1, ', '.join('(%.3f, %.3f)' % (b.pose.position.x, b.pose.position.y) for b in boxes)))
         self.update_scene(self.box)
 
-    def on_box(self, msg):
-        """True when a detection lies on the top of the box in use."""
-        if self.box is None:
+    def on_box(self, msg, box=None):
+        """True when a detection (or an (x, y) point) lies on the top of `box` (default: the box in use)."""
+        box = box if box is not None else self.box
+        if box is None:
             return True
-        b, q = self.box.pose.position, self.box.pose.orientation
+        b, q = box.pose.position, box.pose.orientation
         yaw = 2*math.atan2(q.z, q.w)
-        dx, dy = msg.pose.position.x - b.x, msg.pose.position.y - b.y
+        x, y = (msg.pose.position.x, msg.pose.position.y) if hasattr(msg, 'pose') else msg
+        dx, dy = x - b.x, y - b.y
         along, across = dx*math.cos(yaw) + dy*math.sin(yaw), -dx*math.sin(yaw) + dy*math.cos(yaw)
-        return abs(along) <= self.box.length/2 + 0.03 and abs(across) <= self.box.width/2 + 0.03
+        return abs(along) <= box.length/2 + 0.03 and abs(across) <= box.width/2 + 0.03
+
+    def port_type_at(self, xy, after_ns=0):
+        """The label most detections give the port at xy (within port_match_distance), or None.
+
+        YOLO now and then labels a port as the other type for a few frames; the port is what
+        most frames call it."""
+        radius = float(self.param('port_match_distance'))
+        votes = {}
+        for m in list(self.ports):
+            if (self.fresh(m, after_ns) and m.header.frame_id == self.param('frame')
+                    and math.dist((m.pose.position.x, m.pose.position.y), xy) <= radius):
+                votes[m.connector_type] = votes.get(m.connector_type, 0) + 1
+        return max(votes, key=votes.get) if votes else None
+
+    def remember_scan_ports(self, after_ns=0):
+        """Ports seen at the scan, as (x, y, majority type): used to pick the box for the cable."""
+        sites = []
+        for m in list(self.ports):
+            if not self.fresh(m, after_ns) or m.header.frame_id != self.param('frame'):
+                continue
+            xy = (m.pose.position.x, m.pose.position.y)
+            if any(math.dist(xy, site[:2]) <= float(self.param('port_match_distance')) for site in sites):
+                continue
+            kind = self.port_type_at(xy, after_ns)
+            if kind:
+                sites.append((xy[0], xy[1], kind))
+        self.scan_ports = sites
+
+    def box_for_cable(self):
+        """With several boxes in view: use the one that has the chosen port, else the nearest
+        one with an open port of the cable's type (from the scan). One box, or none matching: no change."""
+        if len(self.box_candidates) < 2:
+            return
+        selection = self.targets.selection
+        sites = getattr(self, 'scan_ports', [])
+        wanted = None
+        for index, box in enumerate(self.box_candidates):   # nearest the base first
+            if selection:
+                match = self.on_box((selection['port']['x'], selection['port']['y']), box)
+            else:
+                # An open port of the cable's type: not filled, and not too close to a filled one.
+                match = any(kind == self.connector_type and self.on_box((x, y), box)
+                            and self.targets.available((x, y)) for x, y, kind in sites)
+            if match:
+                wanted = index
+                break
+        if wanted is None:
+            self.get_logger().warn('No %s seen on any of the %d port boxes at the scan; keeping box %d (nearest)' % (
+                'chosen port' if selection else 'open ' + self.connector_type + ' port', len(self.box_candidates), self.box_index + 1))
+        elif wanted != self.box_index:
+            self.get_logger().info('Using port box %d: it has the %s' % (
+                wanted + 1, 'chosen port' if selection else 'open ' + self.connector_type + ' port'))
+            self.choose_box(self.box_candidates, wanted)
 
     def as_base(self, header, point):
         """Point in the mission frame. Detections normally arrive in it already."""
@@ -612,7 +667,8 @@ class MissionController(Node):
             # The leftmost open port (dashboard map) on the box in use, away from filled ones.
             msg, x, y = self.observe('free %s port' % self.connector_type, self.ports, position, after_ns,
                                      accept=lambda m: (m.connector_type == self.connector_type and self.on_box(m)
-                                                       and self.targets.available(position(m))),
+                                                       and self.targets.available(position(m))
+                                                       and self.port_type_at(position(m), after_ns) == self.connector_type),
                                      key=leftmost_key)
         self.port_detected = ((x, y), msg.connector_type)
         o = msg.pose.orientation
@@ -1212,6 +1268,7 @@ class MissionController(Node):
                 raise ChoiceConflict(f"the chosen cable now looks like {msg.connector_type} "
                                      f"(chosen as {selection['cable']['type']})", 'cable')
             self.rescans_done = 0   # new cable: box rescans count from zero
+            self.remember_scan_ports()
             self.cable_scan = msg
             self.grasp = self.grasp_in_base(msg)
             self.connector_type = msg.connector_type
@@ -1237,6 +1294,7 @@ class MissionController(Node):
             self.connector_type = msg.connector_type
             self.log_grasp('Close-up')
             self.get_logger().info(f'Close-up: {msg.connector_type} grasp refined')
+            self.box_for_cable()   # the cable type is final here
         elif stage == 'open_gripper':
             self.grip(self.param('open_width'))
         elif stage == 'approach':
