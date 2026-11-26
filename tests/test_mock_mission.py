@@ -116,4 +116,53 @@ class MockMission(unittest.TestCase):
         self.assertIn('scan_workspace failed after 4 attempts',missing.message)
         self.assertFalse(self.trigger('/mission/next').success)
 
+    def targets(self):
+        """Latest /mission/targets (closed ports, choice) as a dict."""
+        import json
+        from std_msgs.msg import String
+        got=[]
+        sub=self.node.create_subscription(String,'/mission/targets',lambda m: got.append(json.loads(m.data)),10)
+        end=time.monotonic()+5
+        while not got and time.monotonic()<end: rclpy.spin_once(self.node,timeout_sec=0.1)
+        self.node.destroy_subscription(sub)
+        self.assertTrue(got,'no /mission/targets')
+        return got[-1]
+
+    def test_z_next_cable_continue_and_full_reset(self):
+        # Runs after test_steps_...: undo its settings (mock move counter is past its failure).
+        self.parameter('mock_backend','publish_observations',True)
+        self.parameter('mission_controller','max_observation_age',2.0)
+        self.parameter('mission_controller','observation_timeout',5.0)
+        time.sleep(0.3)
+        self.assertTrue(self.trigger('/mission/reset').success)
+        self.assertEqual(self.targets()['closed'],[])
+        from cablebot_mission.sequence import STEPS
+        for stage in STEPS:
+            result=self.trigger('/mission/next')
+            self.assertTrue(result.success,result.message)
+        closed=self.targets()['closed']
+        self.assertEqual([(c['type'],c['source']) for c in closed],[('usb_a','inserted')])
+        self.assertIn('cable inserted',self.trigger('/mission/next').message)
+        # Automatic reset: next cable from the scan, closed port kept.
+        nxt=self.trigger('/mission/next_cable')
+        self.assertTrue(nxt.success,nxt.message);self.assertIn('next=scan_workspace',nxt.message)
+        # The only usb_a port is filled: the run ends cleanly before any pick.
+        end=self.trigger('/mission/next')
+        self.assertTrue(end.success,end.message)
+        self.assertIn('all cables done (no free usb_a port',end.message)
+        self.assertIn('complete: all cables done',self.trigger('/mission/next').message)
+        self.assertEqual(len(self.targets()['closed']),1)
+        # Continue only after a failure or stop; it keeps closed ports and starts from home.
+        self.assertFalse(self.trigger('/mission/continue').success)
+        self.assertTrue(self.trigger('/mission/next_cable').success)
+        self.assertTrue(self.trigger('/mission/stop').success)
+        self.assertFalse(self.trigger('/mission/next').success)
+        cont=self.trigger('/mission/continue')
+        self.assertTrue(cont.success,cont.message);self.assertIn('1 closed port(s) kept',cont.message)
+        self.assertEqual(len(self.targets()['closed']),1)
+        self.assertIn('home succeeded',self.trigger('/mission/next').message)
+        # Manual reset: the workspace is reset by hand, every port open again.
+        self.assertTrue(self.trigger('/mission/reset').success)
+        self.assertEqual(self.targets()['closed'],[])
+
 if __name__=='__main__': unittest.main()

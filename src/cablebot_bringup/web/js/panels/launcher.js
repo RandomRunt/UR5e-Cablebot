@@ -25,7 +25,7 @@ export function sessionControls(ros, session, container) {
   const start = button('Start', () => run(start, output, async () => {
     const real = mode() === 'real';
     if (real && !confirm('Start the REAL robot launch with execution enabled?\n\n'
-      + 'The arm does not move until you run a mission stage; that asks for RUN.')) return 'Not started';
+      + 'The arm does not move until you run a mission stage.')) return 'Not started';
     const reply = await ros.call('/launcher/start', 'cablebot_interfaces/srv/StartSession',
       { mode: mode(), velocity_scale: real ? Number(speed.value) : 0 }, 120000);
     if (!reply.success) throw new Error(reply.message);

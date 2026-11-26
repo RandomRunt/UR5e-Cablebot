@@ -1,0 +1,12 @@
+# Choose which cable goes into which port for the next mission cycle (dashboard map).
+# Positions in base_link (m). The choice lasts one cycle. clear = drop the current choice.
+float64 cable_x
+float64 cable_y
+string cable_type        # usb_a or rj45
+float64 port_x
+float64 port_y
+string port_type         # must equal cable_type
+bool clear
+---
+bool success
+string message

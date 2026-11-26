@@ -4,7 +4,7 @@ Full cycle for one cable (see docs/MOTION_PLANNING.md "Mission cycle"):
 home -> D435 scan of cables and port box -> above the cable -> close-up grasp pose ->
 grip -> lift -> above the port box (waypoint 2) -> close-up port check -> turn the
 gripper above the port -> insert -> release -> retreat -> home. `restart()` begins the
-next cable.
+next cable (automatic reset), `resume()` continues after a failure, `finish()` ends the run.
 """
 STEPS = ('home', 'scan_workspace', 'move_cable', 'observe_depth', 'open_gripper',
          'approach', 'close_gripper', 'lift', 'move_fixture', 'observe_ports', 'move_insert',
@@ -17,6 +17,7 @@ class Sequence:
         self.index = 0
         self.failed = False
         self.cycle = 0
+        self.all_done = False   # no cable or free port left: the run of cables is over
 
     @property
     def next_step(self):
@@ -33,6 +34,19 @@ class Sequence:
             raise RuntimeError('Reset required after a failed operation')
         self.index = NEXT_CABLE
         self.cycle += 1
+        self.all_done = False
+
+    def resume(self):
+        """Continue after a failure or stop: clear the latch, next cable from home."""
+        self.failed = False
+        self.index = 0
+        self.cycle += 1
+        self.all_done = False
+
+    def finish(self):
+        """Nothing left to insert: the sequence is complete without another cycle."""
+        self.index = len(STEPS)
+        self.all_done = True
 
     def fail(self):
         self.failed = True

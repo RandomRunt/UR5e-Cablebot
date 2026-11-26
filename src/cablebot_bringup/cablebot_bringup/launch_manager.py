@@ -3,7 +3,7 @@
 /launcher/start (StartSession): mode sim = `cablebot.sh sim-mission`; mode real = the
 same launch real-run uses (config/local/bringup.yaml, execution enabled, velocity 0.1
 by default), only after every real-run pre-flight check passes. Starting does not move
-the arm; the dashboard asks for a typed RUN before HOME and again after the scan.
+the arm; it moves only when a mission stage is run from the page.
 /launcher/stop: /motion/stop and /mission/stop, then Ctrl-C to the session (kill after
 stop_timeout). /launcher/check_real runs the checks only. /launcher/status (JSON, 1 Hz).
 One session at a time; refused while a mission started elsewhere is running.
@@ -35,6 +35,7 @@ class LaunchManager(Node):
         self.declare_parameter('display', ':99')
         self.declare_parameter('real_config', '')  # '' = <root>/config/local/bringup.yaml
         self.declare_parameter('stop_timeout', 8.0)
+        self.declare_parameter('session_rviz', False)  # true = sessions start RViz (web.launch rviz_view:=true)
         self.root = self.get_parameter('root').value
         if not self.root or not os.path.isfile(os.path.join(self.root, 'scripts', 'cablebot.sh')):
             raise RuntimeError('Repository root unknown: start through scripts/cablebot.sh web '
@@ -91,8 +92,11 @@ class LaunchManager(Node):
                 return response
             env = dict(os.environ)
             display = self.get_parameter('display').value
+            if not self.get_parameter('session_rviz').value:
+                # The page's workspace map replaces RViz: no software-rendered RViz in the session.
+                command.insert(2, 'launch_rviz:=false')
             # RViz goes to the dashboard's virtual display when it is running.
-            if os.path.exists('/tmp/.X11-unix/X' + display.lstrip(':').split('.')[0]):
+            elif os.path.exists('/tmp/.X11-unix/X' + display.lstrip(':').split('.')[0]):
                 env['DISPLAY'] = display
                 # Software-rendered there: the lighter RViz config (no image panels, 10 fps).
                 light = os.path.join(self.root, 'src', 'cablebot_bringup', 'config', 'cablebot_dashboard.rviz')

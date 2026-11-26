@@ -18,8 +18,9 @@ whole simulation test plan unless something fails.
 - No subagents unless asked. Bound slow shell commands with `timeout`.
 - Goal for this work: **as much as possible in the browser** instead of terminals. The dashboard is
   reachable only on the machine running ROS (everything binds 127.0.0.1); keep it that way.
-- The user chose to allow starting the **real** robot from the page, with the same checks and typed
-  `RUN` confirmations as `scripts/cablebot.sh real-run`. Do not weaken those gates or the motion
+- The user chose to allow starting the **real** robot from the page, with the same checks as
+  `scripts/cablebot.sh real-run`. On 2026-11-25 the user had all typed `RUN` confirmations removed
+  (page and `real-run`); do not add them back unasked. Do not weaken the real-robot checks or the motion
   execution gates (`execute`, `scene_ready`, `pickup_orientation_calibrated`,
   `payload_geometry_configured`).
 
@@ -27,7 +28,7 @@ whole simulation test plan unless something fails.
 
 1. Ubuntu 22.04 / ROS 2 Humble only (`scripts/env.sh` refuses anything else). Install and build:
    ```bash
-   sudo apt install ros-humble-rosbridge-suite ros-humble-web-video-server xvfb x11vnc novnc websockify
+   sudo apt install ros-humble-rosbridge-suite ros-humble-web-video-server   # + xvfb x11vnc novnc websockify for rviz_view:=true
    source /opt/ros/humble/setup.bash
    PYTHONNOUSERSITE=1 colcon build --symlink-install
    ```
@@ -46,15 +47,15 @@ whole simulation test plan unless something fails.
    ```
    Then the user opens http://localhost:8000 in a browser **on this machine**. Header badge "ROS"
    green and "no session" means it is up.
-4. In the page: header Sim or Real → Start. RViz (page background) and the cameras appear only while
-   a session runs, about 10-15 s after Start. Stop ends the session; STOP ALL stops motion and mission.
+4. In the page: header Sim or Real → Start. The workspace map (page background) fills in and the cameras
+   appear only while a session runs, about 10-15 s after Start. Stop ends the session; STOP ALL stops motion and mission.
 
 ## Branches
 
 | Branch | What |
 |---|---|
 | `web/dashboard` | Dashboard v1: panels, rosbridge, camera streams, RViz via Xvfb + noVNC |
-| `web/launcher` (this one, newest) | + start/stop sim or real robot from the page header; one-screen layout; 2026-11-25 fixes |
+| `web/launcher` (this one, newest) | + start/stop sim or real robot from the page header; one-screen layout; 2026-11-25 fixes; top-down workspace map instead of RViz; fast-forwarded to `Revised_Motion_Rviz` c6359a7 |
 
 Both are based on `origin/Revised_Motion_Rviz` a9ed86d (stage retries, `port_reverse_fallback`,
 `port_flip_<type>`, contact descent without back-off). That base is **not** `ros2/staging`: it lacks
@@ -73,15 +74,33 @@ staging's 8413f7a (YOLO model `cablebot_perception/models/cablebot_yolo.pt`, `yo
   in `session_checks.py` (no ROS imports, `tests/test_session_checks.py`).
 - `src/cablebot_bringup/web/`: plain ES modules, no build step, roslib 1.4.1 vendored.
   `js/panel.js` (Group/Panel: collapse, maximise, visibility callbacks), `js/ros.js` (reconnect,
-  promise service calls), `js/session.js` (session state, typed RUN gate), one file per panel in
+  promise service calls), `js/session.js` (session state, robot-program check), one file per panel in
   `js/panels/`, layout in `js/main.js`. Layout (user's design, 2026-11-24): header = Sim|Real, velocity,
-  Start/Stop, STOP ALL; one screen below (must fit 1080x720) = RViz background, cameras stacked on the
+  Start/Stop, STOP ALL; one screen below (must fit 1080x720) = workspace map background, cameras stacked on the
   left, Mission control top right; everything else (Detections, Wrist force, Gripper commands, FSR,
   Session details, ROS log) under Debugging below the fold. The user removed the UR robot panel (the
-  pendant handles power/brakes/protective stops) and the Arm motion panel (Mission Reset rearms motion).
+  pendant handles power/brakes/protective stops) and the Arm motion panel (Reset all / Continue rearm motion).
+- Workspace map (`js/panels/workspace.js`, user's request 2026-11-25, replaces RViz to save CPU): top-down
+  canvas of the planning scene (`/get_planning_scene` every 2 s), `/cablebot/markers` and
+  `/representative_path/targets` drawn like RViz (confidence labels, arrows, outlines, lifetimes),
+  `/motion/target_pose`, and the gripper x-y with z as text from the new 5 Hz `tcp_pose` node
+  (`/dashboard/tcp_pose`, started by `web.launch.py`). Page sessions run `launch_rviz:=false` unless
+  `web.launch.py rviz_view:=true` (then the old Xvfb/noVNC RViz view). **Next feature the user wants:**
+  click a cable and a port on the map to choose which goes where; not started (objects are drawn as
+  hit-testable items so selection can be added). **Done 2026-11-25:** click cable → port → Confirm
+  (`/mission/select`, `SelectTarget.srv`), closed ports with red crosses, conflicts stop and ask to
+  choose again (`cablebot_mission/targets.py`, `tests/test_targets.py`); not yet run against the real
+  mission (only the fake bridge).
 - Camera panels: topic picked per panel (remembered per browser). `/yolo/debug_image` (Camera A
   default) needs the real YOLO node, so it is blank in the default sim; `/depth/debug_image` (Camera B
   default) is the `cable_pose_estimator` overlay; `/camera/camera/color/image_raw` is the plain D435.
+
+- Mission control (2026-11-26): Next stage, Insert one cable, Insert all cables, Continue (after a
+  failure or Stop), Reset all, Stop. Automatic resets (`/mission/next_cable` between cables, stage
+  retries, box rescans) and Continue keep the closed ports; Reset all is the manual full reset
+  (workspace reset by hand). Ports within `closed_port_clearance` (0.075 m) of a closed port are
+  skipped and drawn with a dashed red ring; without a map choice the leftmost free port (map) is
+  taken. Checked against the mock mission in a browser; not yet with the simulation or robot.
 
 ## Status (2026-11-25, simulation only)
 
@@ -103,14 +122,26 @@ Open, waiting on the user's decision:
   after 5 s); in one of three stops `ros2_control_node` did too, the stop passed `stop_timeout` (8 s)
   and the page showed "Session did not stop; killed" (exit -9). No processes were left in any stop.
   Recommended: raise `stop_timeout` (launch_manager parameter) to about 15 s.
-- **No hint for the empty RViz background** when no session runs (users read it as broken).
+- (Resolved by the map: the background now always shows the grid, base and reach circle.)
 
 Not tested: stages after `scan_workspace` (the default sim layout fails the scan, the known
-2026-11-18 issue, not a dashboard fault), the "Run to end" button (`confirm()` dialog), the 1080x720
+2026-11-18 issue, not a dashboard fault), the 1080x720
 layout, and everything real-robot below.
 
 Note: `python3 -m http.server` sends no `Cache-Control`, so after editing `web/` the browser may keep
 old modules; reload with Ctrl+Shift+R (or `fetch(url, {cache: 'reload'})` from the console).
+
+## Processing speed (the user's main concern)
+
+Browser side measured on the Mac (AGENTS.md 2026-11-25 performance entry): the page uses about 10 % of
+one core, its JavaScript about 3 %. The ROS machine is where it matters. Measure there, with a sim
+session started from the page, before and after `scripts/cablebot.sh web rviz_view:=true`:
+```bash
+top -b -d 5 -n 3 | grep -E 'rosbridge|web_video|rviz2|Xvfb|x11vnc|websockify|python3|move_group|sim_d435|cable_pose'
+```
+Expected: no `rviz2`, `Xvfb`, `x11vnc`, `websockify` with the default. Then check the map still shows the
+table, walls, box, ports, cables and the gripper (`ros2 topic hz /dashboard/tcp_pose` about 5 Hz).
+If `rosbridge_websocket` is high, see the throttle idea in that AGENTS.md entry; ask the user first.
 
 ## Remaining test: the real robot (only with the user present)
 
@@ -119,8 +150,8 @@ Hand on the e-stop, pendant speed slider low; real mode defaults to velocity sca
 
 1. Debugging → Session details → Run real-robot checks; every check must pass (fix the config or
    devices, never the checks).
-2. Header → Real → Start. Expect the typed RUN prompt before HOME and again after `scan_workspace`
-   (showing the detected cable and box); the page refuses if the robot program is not running.
+2. Header → Real → Start, then Next stage / Insert one cable (no typed confirmations); the page refuses if
+   the robot program is not running.
 3. Watch Camera A (`/yolo/debug_image`) and B (`/depth/debug_image`) against the real scene, the
    wrist force panel (real values at rest about -1 N), and STOP ALL / Stop behaviour.
 

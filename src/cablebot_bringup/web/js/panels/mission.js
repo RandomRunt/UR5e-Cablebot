@@ -1,22 +1,10 @@
-// Mission control: stage progress from /task_status, stepping and run-to-end through
+// Mission control: stage progress from /task_status; stepping, one cable or all cables through
 // /mission/next (each call already retries a failed stage, see stage_retries).
+// Resets: /mission/next_cable is the automatic one between cables (closed ports kept),
+// Continue (/mission/continue) resumes after a failure or stop with closed ports kept, and
+// Reset all (/mission/reset) is the manual one: the workspace is reset by hand, every port opens.
 import { MISSION_STEPS } from '../config.js';
-import { Panel, Output, button, el, fmt, run } from '../panel.js';
-
-// Real robot: typed RUN before HOME and again after the scan (before the pick), as real-run.
-function gate(session, stage, latest) {
-  const at = (m, pose) => (m ? `(${fmt(pose.position.x)}, ${fmt(pose.position.y)}, ${fmt(pose.position.z)}) m` : 'not seen');
-  if (stage === 'home') {
-    session.confirmRealMotion(`The UR5e will move to HOME at ${session.velocityText}. Speed slider low, area clear.`);
-  } else if (stage === 'move_cable') {
-    session.confirmRealMotion('Check these against the real cable and box, and in RViz:\n'
-      + `  cable grasp: ${at(latest.cable, latest.cable && latest.cable.grasp_pose)}\n`
-      + `  port box: ${at(latest.box, latest.box && latest.box.pose)}\n`
-      + 'Next: the pick and insertion, with no more stops when using Run to end.');
-  } else if (!stage) {
-    session.confirmRealMotion('Mission state unknown: the next stage may move the arm.');
-  }
-}
+import { Panel, Output, button, el, run } from '../panel.js';
 
 export function missionPanel(ros, session) {
   const panel = new Panel({ id: 'mission', title: 'Mission control' });
@@ -27,9 +15,6 @@ export function missionPanel(ros, session) {
   const flags = el('div', { class: 'flags' });
   let running = false;
   let status = null;
-  const latest = { cable: null, box: null };
-  ros.subscribe('/cable_pose', 'cablebot_interfaces/msg/ConnectorDetection', (m) => { latest.cable = m; }, { throttleMs: 200 });
-  ros.subscribe('/port_box_pose', 'cablebot_interfaces/msg/BoxDetection', (m) => { latest.box = m; }, { throttleMs: 200 });
 
   const note = (text, tone = '') => {
     log.prepend(el('li', { 'data-tone': tone }, `${new Date().toLocaleTimeString()}  ${text}`));
@@ -37,37 +22,56 @@ export function missionPanel(ros, session) {
   };
 
   const next = async () => {
-    gate(session, status && status.next, latest);
+    session.checkRealRobot();
     const reply = await ros.call('/mission/next', 'std_srvs/srv/Trigger', {});
     note(reply.message, reply.success ? 'ok' : 'bad');
     if (!reply.success) throw new Error(reply.message);
     return reply.message;
   };
 
-  const nextButton = button('Next stage', () => run(nextButton, output, next));
-  const runButton = button('Run to end', () => run(runButton, output, async () => {
-    if (!confirm('Run every remaining stage without stopping? Keep a hand on the e-stop.')) return 'Not started';
+  const trigger = async (name, timeout) => {
+    const reply = await ros.trigger(name, timeout);
+    note(reply.message, reply.success ? 'ok' : 'bad');
+    if (!reply.success) throw new Error(reply.message);
+    return reply.message;
+  };
+  const finished = (message) => message.startsWith('complete') || message.endsWith('next=complete');
+  // Stages until the current cable is finished; a finished cable first moves on to the next one.
+  const oneCable = async () => {
+    if (status && status.next === 'complete') await trigger('/mission/next_cable');
+    while (running) {
+      const message = await next();
+      if (finished(message)) return message;
+    }
+    return 'Run stopped after the current stage';
+  };
+  const runLoop = (all) => async () => {
+    if (!confirm(`Run ${all ? 'every cable' : 'this cable'} without stopping? Keep a hand on the e-stop.`)) return 'Not started';
     running = true;
     stopButton.classList.add('attention');
     try {
-      while (running) {
-        const message = await next();
-        if (message.startsWith('complete') || message.endsWith('next=complete')) {
-          return message;
-        }
-      }
-      return 'Run stopped after the current stage';
+      let message = await oneCable();
+      while (all && running && !message.includes('all cables done')) message = await oneCable();
+      return message;
     } finally {
       running = false;
       stopButton.classList.remove('attention');
     }
-  }), 'primary');
-  const resetButton = button('Reset', () => run(resetButton, output, async () => {
-    const reply = await ros.trigger('/mission/reset', 30000);
-    note(reply.message, reply.success ? 'ok' : 'bad');
-    if (!reply.success) throw new Error(reply.message);
-    return reply.message;
+  };
+
+  const nextButton = button('Next stage', () => run(nextButton, output, next));
+  const oneButton = button('Insert one cable', () => run(oneButton, output, runLoop(false)), 'primary');
+  const allButton = button('Insert all cables', () => run(allButton, output, runLoop(true)), 'primary');
+  const continueButton = button('Continue', () => run(continueButton, output, () => trigger('/mission/continue', 30000)));
+  continueButton.title = 'After a failure or stop: keep the filled ports and start the next cable from home. '
+    + 'First remove any plug left in the gripper or half inserted.';
+  continueButton.hidden = true;
+  const resetButton = button('Reset all', () => run(resetButton, output, async () => {
+    if (!confirm('Reset everything, including the filled ports? Only after the workspace has been reset by hand '
+      + '(plugs pulled out).')) return 'Not reset';
+    return trigger('/mission/reset', 30000);
   }));
+  resetButton.title = 'Manual reset: forgets the filled ports and the choice (workspace reset by hand)';
   const stopButton = button('Stop', () => run(stopButton, output, async () => {
     running = false;
     const reply = await ros.trigger('/mission/stop');
@@ -76,7 +80,8 @@ export function missionPanel(ros, session) {
   }), 'danger');
 
   panel.body.append(
-    el('div', { class: 'row' }, nextButton, runButton, resetButton, stopButton),
+    el('div', { class: 'row' }, nextButton, oneButton, allButton),
+    el('div', { class: 'row' }, continueButton, resetButton, stopButton),
     flags, stages, output.element,
     el('details', { class: 'history' }, el('summary', {}, 'Stage results'), log));
 
@@ -87,10 +92,16 @@ export function missionPanel(ros, session) {
       const done = status.next === 'complete' || (index >= 0 && i < index);
       item.dataset.state = done ? 'done' : i === index ? (status.failed ? 'failed' : status.busy ? 'active' : 'next') : '';
     });
+    continueButton.hidden = !(status.failed || status.stopped);
     flags.replaceChildren(
-      el('span', { class: 'badge', 'data-tone': status.failed ? 'bad' : 'ok' }, status.failed ? 'FAILED – reset required' : 'OK'),
+      el('span', { class: 'badge', 'data-tone': status.failed ? 'bad' : 'ok' }, status.failed ? 'FAILED – continue or reset' : 'OK'),
+      ...(status.cable ? [el('span', { class: 'badge', 'data-tone': status.all_done ? 'ok' : '' },
+        status.all_done ? `all done, ${status.inserted} inserted` : `cable ${status.cable}, ${status.inserted} inserted`)] : []),
       el('span', { class: 'badge', 'data-tone': status.busy ? 'warn' : '' }, status.busy ? 'busy' : 'idle'),
       ...(status.stopped ? [el('span', { class: 'badge', 'data-tone': 'bad' }, 'stopped')] : []),
+      // The mission stopped because a re-check disagreed with the chosen cable/port.
+      ...(status.choice ? [el('span', { class: 'badge', 'data-tone': 'warn', title: status.choice.message },
+        `choose ${status.choice.need === 'port' ? 'a port' : 'a cable and port'} on the map`)] : []),
       el('span', { class: 'badge' }, `next: ${status.next}`));
     panel.setStatus(status.failed ? 'failed' : status.busy ? 'running' : status.next, status.failed ? 'bad' : status.busy ? 'warn' : '');
   });

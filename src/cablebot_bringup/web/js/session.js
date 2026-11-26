@@ -1,5 +1,5 @@
-// Which robot session is running (from /launcher/status), and the typed RUN
-// confirmation used before real arm motion, as in real-run.
+// Which robot session is running (from /launcher/status), and whether the real UR5e's
+// robot program is running (checked before mission stages; no typed confirmation).
 export class Session {
   constructor(ros) {
     this.status = null;
@@ -24,24 +24,16 @@ export class Session {
     for (const callback of this.listeners) callback(this);
   }
 
-  // Only a simulation started from this page skips the RUN confirmations; anything
-  // else (real session, or a launch started in a terminal) is treated as real.
+  // A simulation started from this page; anything else (real session, or a launch started
+  // in a terminal) is treated as real.
   get isSim() {
     return !!(this.status && this.status.running && this.status.mode === 'sim');
   }
 
-  get velocityText() {
-    const v = this.status && this.status.running && this.status.velocity_scale;
-    return v ? `velocity scale ${v}` : 'the configured velocity scale';
-  }
-
-  // Throws unless the operator types RUN. No-op for a page-started simulation.
-  confirmRealMotion(text) {
-    if (this.isSim) return;
-    if (this.programRunning === false) {
+  // Throws when the real robot reports its program is not running (motion would be refused).
+  checkRealRobot() {
+    if (!this.isSim && this.programRunning === false) {
       throw new Error('The UR robot program is not running: start it from the pendant first');
     }
-    const answer = window.prompt(`REAL ROBOT\n\n${text}\n\nHand on the e-stop. Type RUN to continue:`);
-    if (answer !== 'RUN') throw new Error('Not confirmed; nothing was commanded');
   }
 }

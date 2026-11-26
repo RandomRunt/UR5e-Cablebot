@@ -99,7 +99,7 @@ Usage: scripts/cablebot.sh COMMAND [args]
   web [rviz_view:=false] [port:=8000]           # browser dashboard at http://localhost:8000 (start first;
                                                 # then e.g. DISPLAY=:99 scripts/cablebot.sh sim-mission for RViz in it)
   sim-run [--exit] [sim_scene:=...] [sim_cable_type:=rj45] # one command: starts the simulation and runs the whole mission
-  real-run [--exit] [--confirm] [velocity_scale:=0.1] # one command, REAL UR5e: checks devices, powers on, 5 s countdown, whole mission (--confirm: ask RUN twice)
+  real-run [--exit] [velocity_scale:=0.1] # one command, REAL UR5e: checks devices, powers on, 5 s countdown, whole mission
   sim-mission [sim_scene:=cx,cy,cyaw,bx,by,byaw] # full mission, fake UR5e, rendered D435; no devices
   sim [launch arguments]                        # fake UR5e + gripper + table/PC + RViz; no devices
     execute:=true scene_ready:=true              # enable FAKE execution
