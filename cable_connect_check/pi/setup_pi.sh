@@ -4,7 +4,7 @@
 #   sudo ./setup_pi.sh            # wired port eth0
 #   sudo IFACE=end0 ./setup_pi.sh # another interface name
 #
-# It gives the wired port the fixed address 192.168.50.1, installs dnsmasq as
+# It gives the wired port the fixed address 192.168.69.1, installs dnsmasq as
 # the DHCP server for that port, and starts ping_server.py at boot.
 #
 # WARNING: the wired port stops being a normal network port. Do not run this
@@ -12,7 +12,7 @@
 set -euo pipefail
 
 IFACE="${IFACE:-eth0}"
-PI_IP="192.168.50.1"
+PI_IP="192.168.69.1"
 PORT="${PORT:-8000}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUN_USER="${SUDO_USER:-root}"

@@ -80,7 +80,7 @@
     <h2>Raspberry Pi address</h2>
     <form id="form">
       <label for="address">http://</label>
-      <input id="address" spellcheck="false" autocomplete="off" placeholder="192.168.50.1:8000">
+      <input id="address" spellcheck="false" autocomplete="off" placeholder="192.168.69.1:8000">
       <button type="submit">Use</button>
     </form>
     <p class="hint">Reads <code id="url"></code> once a second. After plugging the cable in,
@@ -95,7 +95,7 @@
 
 <script>
 (() => {
-  const DEFAULT_ADDRESS = '192.168.50.1:8000';
+  const DEFAULT_ADDRESS = '192.168.69.1:8000';
   const MARKER = 'cablebot-ping';
   const POLL_MS = 1000;        // one request a second
   const TIMEOUT_MS = 1500;     // a request with no reply by then has failed

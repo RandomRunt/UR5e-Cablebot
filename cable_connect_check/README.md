@@ -5,9 +5,9 @@ connected. It is separate from the ROS workspace: nothing here is built by colco
 by the mission.
 
 ```
-Raspberry Pi (192.168.50.1)  ── Ethernet cable ──  any computer (address given by the Pi)
+Raspberry Pi (192.168.69.1)  ── Ethernet cable ──  any computer (address given by the Pi)
   dnsmasq: gives the computer an address             Chrome: index.html reads
-  ping_server.py: serves /ping.txt                   http://192.168.50.1:8000/ping.txt every second
+  ping_server.py: serves /ping.txt                   http://192.168.69.1:8000/ping.txt every second
 ```
 
 The page says CONNECTED while replies arrive and NOT CONNECTED after 3 s without one.
@@ -18,7 +18,7 @@ The page says CONNECTED while replies arrive and NOT CONNECTED after 3 s without
 | --- | --- | --- |
 | `index.html` | the computer (Chrome) | The check page. One file, no internet needed. |
 | `pi/ping_server.py` | the Pi | Serves `/ping.txt` (new sequence number and time on each request) and the page itself. Standard library only. |
-| `pi/dnsmasq-cable-connect-check.conf` | the Pi | DHCP on the wired port: 192.168.50.10-100, no gateway, no DNS. |
+| `pi/dnsmasq-cable-connect-check.conf` | the Pi | DHCP on the wired port: 192.168.69.10-100, no gateway, no DNS. |
 | `pi/setup_pi.sh` | the Pi, once | Fixed address on the wired port, installs dnsmasq, starts the server at boot. |
 
 ## Set up the Pi (once)
@@ -30,7 +30,7 @@ cd cable_connect_check/pi
 sudo ./setup_pi.sh                 # or: sudo IFACE=end0 ./setup_pi.sh
 ```
 
-The wired port then always has 192.168.50.1 and is no longer a normal network port.
+The wired port then always has 192.168.69.1 and is no longer a normal network port.
 To undo: `sudo nmcli connection delete cable-connect-check` (or remove the
 `# cable-connect-check` block from `/etc/dhcpcd.conf`),
 `sudo rm /etc/dnsmasq.d/cable-connect-check.conf`,
@@ -42,18 +42,18 @@ To undo: `sudo nmcli connection delete cable-connect-check` (or remove the
    which is the default. A port with a fixed address gets nothing from the Pi.
 2. Open either
    - `index.html` from this folder in Chrome (double-click), or
-   - `http://192.168.50.1:8000/` (the Pi serves the same page; nothing to copy).
+   - `http://192.168.69.1:8000/` (the Pi serves the same page; nothing to copy).
 3. Wait a few seconds for the computer to be given its address.
 
 ## If it stays NOT CONNECTED
 
-- On the computer: does the Ethernet port have a 192.168.50.x address? If not, DHCP did not
+- On the computer: does the Ethernet port have a 192.168.69.x address? If not, DHCP did not
   work: on the Pi run `systemctl status dnsmasq` and `ip addr show eth0`.
-- Does `http://192.168.50.1:8000/ping.txt` open in a browser tab? If it does but the local
+- Does `http://192.168.69.1:8000/ping.txt` open in a browser tab? If it does but the local
   file page still fails, Chrome is blocking the local file from reaching the network; use
-  `http://192.168.50.1:8000/` instead.
+  `http://192.168.69.1:8000/` instead.
 - On the Pi: `systemctl status cable-connect-check`.
-- The computer is also on a network that uses 192.168.50.x (some home routers): change
+- The computer is also on a network that uses 192.168.69.x (some home routers): change
   the three addresses in the dnsmasq file and `setup_pi.sh` to another range.
 
 ## Limits
