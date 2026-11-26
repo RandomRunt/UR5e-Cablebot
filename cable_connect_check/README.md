@@ -31,7 +31,11 @@ sudo ./setup_pi.sh                 # or: sudo IFACE=end0 ./setup_pi.sh
 ```
 
 The wired port then always has 192.168.69.1 and is no longer a normal network port.
-To undo: `sudo nmcli connection delete cable-connect-check` (or remove the
+The script handles Ubuntu Server (netplan), Ubuntu Desktop / Raspberry Pi OS Bookworm
+(NetworkManager) and older Raspberry Pi OS (dhcpcd).
+
+To undo: `sudo rm /etc/netplan/99-cable-connect-check.yaml && sudo netplan apply`
+(NetworkManager: `sudo nmcli connection delete cable-connect-check`; dhcpcd: remove the
 `# cable-connect-check` block from `/etc/dhcpcd.conf`),
 `sudo rm /etc/dnsmasq.d/cable-connect-check.conf`,
 `sudo systemctl disable --now cable-connect-check`.

@@ -27,19 +27,44 @@ if [[ ! -d "/sys/class/net/$IFACE" ]]; then
   exit 1
 fi
 
+# The dnsmasq file goes in BEFORE the package is installed: on Ubuntu a freshly
+# installed dnsmasq with no configuration tries to take DNS port 53 from
+# systemd-resolved, fails to start and makes the installation fail.
+echo "== dnsmasq configuration"
+mkdir -p /etc/dnsmasq.d
+sed "s/^interface=.*/interface=$IFACE/" "$HERE/dnsmasq-cable-connect-check.conf" \
+  > /etc/dnsmasq.d/cable-connect-check.conf
+
 echo "== Installing dnsmasq"
 apt-get update
 apt-get install -y dnsmasq
 
 echo "== Fixed address $PI_IP on $IFACE"
 if command -v nmcli >/dev/null && systemctl is-active --quiet NetworkManager; then
-  # Raspberry Pi OS Bookworm and later.
+  # Ubuntu Desktop, Raspberry Pi OS Bookworm and later.
   nmcli connection delete cable-connect-check >/dev/null 2>&1 || true
   nmcli connection add type ethernet ifname "$IFACE" con-name cable-connect-check \
     ipv4.method manual ipv4.addresses "$PI_IP/24" ipv4.never-default yes \
     ipv6.method link-local connection.autoconnect yes connection.autoconnect-priority 100
   # Fails harmlessly when no cable is plugged in; it comes up with the link.
   nmcli connection up cable-connect-check >/dev/null 2>&1 || true
+elif command -v netplan >/dev/null; then
+  # Ubuntu Server (netplan + systemd-networkd). 99- is read last, so it
+  # overrides the image's own "dhcp4: true" for this port.
+  cat > /etc/netplan/99-cable-connect-check.yaml <<EOF
+network:
+  version: 2
+  ethernets:
+    $IFACE:
+      dhcp4: false
+      dhcp6: false
+      optional: true
+      ignore-carrier: true
+      addresses: [$PI_IP/24]
+EOF
+  chmod 600 /etc/netplan/99-cable-connect-check.yaml
+  netplan generate
+  netplan apply
 elif [[ -f /etc/dhcpcd.conf ]]; then
   # Raspberry Pi OS Bullseye and earlier.
   if ! grep -q "# cable-connect-check" /etc/dhcpcd.conf; then
@@ -53,15 +78,18 @@ EOF
   fi
   systemctl restart dhcpcd
 else
-  echo "Neither NetworkManager nor dhcpcd found: set $PI_IP/24 on $IFACE by hand." >&2
+  echo "No NetworkManager, netplan or dhcpcd found: set $PI_IP/24 on $IFACE by hand." >&2
   exit 1
 fi
 
-echo "== dnsmasq configuration"
-sed "s/^interface=.*/interface=$IFACE/" "$HERE/dnsmasq-cable-connect-check.conf" \
-  > /etc/dnsmasq.d/cable-connect-check.conf
 systemctl enable dnsmasq
 systemctl restart dnsmasq
+
+if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
+  echo "== Firewall (ufw is active): allow DHCP and the ping server on $IFACE"
+  ufw allow in on "$IFACE" to any port 67 proto udp
+  ufw allow in on "$IFACE" to any port "$PORT" proto tcp
+fi
 
 echo "== Ping server service"
 cat > /etc/systemd/system/cable-connect-check.service <<EOF
