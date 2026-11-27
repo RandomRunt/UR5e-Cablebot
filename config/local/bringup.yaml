@@ -1,0 +1,210 @@
+# Local config for this laptop, rebuilt 2026-11-25 from src/cablebot_bringup/config/bringup.yaml
+# (branch Revised_Motion_Rviz at c6359a7). Original file kept as bringup.yaml.old.
+bringup:
+  ros__parameters:
+    d435_serial: ''        # Empty = automatic; otherwise '_123456789' (quote it)
+    d435_color_profile: '0,0,0'  # width,height,fps; 0,0,0 = driver default (needs USB 3)
+    d435_depth_profile: '0,0,0'  # USB 2 link: colour '640,480,15', depth '480,270,15'
+    gripper_mode: serial   # disabled, mock (synthetic), or serial
+    gripper_serial: /dev/serial/by-id/usb-Teensyduino_USB_Serial_20359650-if00
+
+    robot_mode: real       # fake or real; real requires IP and extracted calibration
+    robot_ip: 192.168.0.100
+    headless_mode: true       # real robot: driver sends its program (pendant in Remote Control); no pendant program
+    robot_calibration: ur5e_calibration.yaml  # Extracted UR factory calibration YAML
+    launch_robot: true
+    launch_rviz: true
+    simulation_scene: true # auto = reference table/safety boxes in FAKE mode only; true also in real
+    end_effector_stub: false # Legacy: same as end_effector: stub
+    end_effector: gripper  # none, stub (orange placeholder, fake only) or gripper (CAD housing)
+    workcell: true         # PC/backplate collision + port/cable TF frames (description config/workcell.yaml)
+    static_port_box: false # false: no port box in the planning scene/RViz until the D435 detects it (demo needs true)
+    gripper_config: ''     # Empty = cablebot_description/config/gripper.yaml
+    workcell_config: ''    # Empty = cablebot_description/config/workcell.yaml
+    launch_d435: true
+    launch_perception: true
+    perception_detector: yolo  # geometric (depth/colour) or yolo (teammate's YOLO model + this node's bridge)
+    yolo_python_path: '~/.local/share/cablebot_yolo'  # private ultralytics/torch install for the YOLO node; '' = system-wide
+    launch_gripper: true
+    launch_mission: true
+
+    tcp_link: auto         # auto = gripper_tcp with a tool, tool0 without
+    execute: false
+    scene_ready: false
+    pickup_orientation_calibrated: true   # set at the operator's request 2026-11-25
+    tcp_z_offset: 0.0
+    pickup_config: ''     # Empty = use node settings in THIS file
+    velocity_scale: ''    # Empty = motion_controller velocity/acceleration_scale below
+
+# Per-node ROS parameters. Explicit bringup settings above override matching
+# node settings (execution gates, TCP, calibration path, orientation assertion/Z).
+cable_pose_estimator:
+  ros__parameters:
+    rgb_topic: /camera/camera/color/image_raw
+    depth_topic: /camera/camera/aligned_depth_to_color/image_raw
+    camera_info_topic: /camera/camera/color/camera_info
+    table_z: 0.0                 # m, table height in base_link
+    box_length: 0.20             # m, port box top face
+    box_width: 0.08
+    box_top: 0.12                # m above the table (team, 2026-11-04)
+    black_max_value: 65          # HSV V at or below this counts as cable
+    black_table_ratio: 0.5       # also cable: below this fraction of the table's own colour in one channel (follows the lighting); 0 = off
+    plug_tip_offset: 0.028       # m, grasp point behind the plug tip  [MEASURE]
+    # Cable type without a colour label (blue = usb_a, yellow = rj45). Width alone cannot
+    # separate the two plugs, so this is an ASSUMPTION; '' makes the mission refuse them.
+    default_connector_type: usb_a
+    # detector is set by bringup perception_detector. With yolo: false = box only from the two
+    # YOLO ports (use if the depth-based box is unreliable on the real table).
+    depth_box: true
+
+
+yolo_detector:
+  ros__parameters:
+    min_confidence: 0.3          # YOLO detections (cables and ports) below this are ignored
+
+mission_controller:
+  ros__parameters:
+    min_confidence: 0.3           # detections (cable, box, ports) below this are ignored; match yolo_detector
+    open_width: 0.04
+    closed_width: 0.0
+    grip_effort: 10.0
+    tool_quaternion: [0.0, 1.0, 0.0, 0.0]  # fallback without TCP TF: gripper as at home
+    use_detected_yaw: true        # turn the gripper to the detected plug direction
+    require_cable_direction: true  # never approach without the plug direction (no detection = clear failure)
+    contact_descent: true          # stop the grasp descent when the finger tips touch the table (wrist force)
+    contact_force_threshold: 4.0   # N change from the resting reading (rest noise about 0.3 N; light press 10-15 N)
+    contact_backoff: 0.0           # m up after contact; 0 = stop on contact and grip there
+    grasp_tip_shift: 0.005         # m, grip point moved toward the plug tip (real USB-A gripped 5 mm behind)
+    grasp_min_tcp_height: 0.014   # m; finger tips are 0.010 below the TCP: keep them 4 mm off the table
+    operation_timeout: 180.0      # s; the pendant speed slider stretches real moves
+    observation_timeout: 12.0     # s to collect agreeing detections (YOLO results arrive 1-4 s after the image on a loaded PC)
+    max_observation_age: 10.0     # s; older detections are ignored (5 until 2026-11-27: at 1-2 frames/s three sightings of one port did not fit in 5 s). The image must still be taken after the arm arrived
+    observation_samples: 3        # detections that must agree before they are used
+    waypoint_height: 0.18         # m, TCP above the cable for the close-up; higher makes the upper arm reach the side wall
+    waypoint_min_height: 0.12     # m; lower waypoints tried (0.03 steps) when the full height needs a wrist flip
+    port_view_height: 0.32        # m, camera above the box top for the port check
+    port_refine: true             # refine_port stage: a second look with the camera straight above the chosen port
+    port_refine_height: 0.0       # m, camera above the box top for that look; 0 = port_view_height
+    port_refine_max: 0.012        # m: a refined position further than this from the box view is not used
+    port_source: detection        # detection or urdf (fixed frames below)
+    gripper_interface: control    # action (measured width) or control (Teensy OPEN/CLOSE)
+    start_home: true
+    fsr_grip_check: true          # read the gripper FSR after CLOSE and after the lift (gripper_interface: control)
+    fsr_grip_threshold: 0         # 0 = log the readings only, never fail the stage (user, 2026-11-26: the gripper closes until its own fsr_close_threshold instead)
+    fsr_settle: 0.5               # s after CLOSE before the reading
+    home_wait: 2.0                # s: wait at home after the home move, then scan (10 until 2026-11-27; the scan only uses images taken after arriving)
+    repeat: false                 # true: next cable after return_home until none seen
+    stage_retries: 3              # a failed stage is tried again this many times, then the mission fails
+    box_rescans: 2                # port blocked at planning (collision/out of reach): no retries; go home and rescan the box this many times
+    scan_fallback_offsets: [0.0, 0.0, -0.10, -0.15, 0.0, -0.10]  # nothing seen from home: look again 10 cm lower, then also 15 cm toward the robot (dx, dy, dz per pose)
+    retry_delay: 0.3              # s between attempts
+    port_frame_usb_a: port_usb_a
+    port_frame_rj45: port_rj45
+    port_offset: [0.0, 0.0]     # m, base_link x/y added to every port target (general; per plug type below)
+    port_offset_outward: 0.0    # m added away from the robot base along the base axis (x or y) the port is further out on (general; per plug type below)
+    port_offset_usb_a: [0.0, 0.0]        # USB-A: no offset (user, 2026-11-26)
+    port_offset_outward_usb_a: 0.0
+    port_offset_rj45: [0.0, 0.002]      # RJ45, added to the general values (2026-11-26 holes vs detection: (+2, +4) mm twice at box 2, (+4, 0) and (+2, 0) at the 7-port box: x in the outward term, y split)
+    port_offset_outward_rj45: 0.003
+    single_use_box_ports: 4       # a box showing this many ports or more (the 7-port RJ45 row) takes one plug only; 0 = off
+    insertion_surface_correct_max: 0.006  # m: lower the modelled box top to where the plug felt the surface (at most this), so the press reaches the seat; 0 = off
+    insertion_search_lift: 0.0015  # m the tip is lifted off the surface between search presses (was 2 mm)
+    insertion_learn_offset: true   # start where this session's earlier insertions found the hole (per approach side)
+    port_flip_usb_a: false       # true: insert from the robot side (plug arrived the wrong way round)
+    port_flip_rj45: false
+    port_reverse_fallback: true   # far side first; robot side only if the far side is out of reach (plug arrives turned 180 deg)
+    port_grasp_rpy: [0.0, 1.5708, 0.0]  # [0, -1.5708, 0] if the plug tip points along +tool x
+    plug_tip_offset: 0.028        # m, TCP to plug tip  [MEASURE]
+    pre_insert_height: 0.03       # m, tip above port after the rotating free-space move
+    align_height: 0.005           # m, tip above port after the Cartesian align
+    insertion_depth: 0.010        # m, tip below the port opening when seated
+    insertion_velocity_scale: 0.003  # slow: the arm must stop soon after the force rises
+    # Force-verified insertion: only the wrist force sensor decides whether the plug is in.
+    insertion_force_check: true
+    insertion_stop_force: 25.0      # N push-back: stop (seated, or hit something); used when no per-type value
+    insertion_stop_force_usb_a: 25.0  # N for USB-A (was 15; 2026-11-26: released before fully in)
+    insertion_stop_force_rj45: 40.0   # N for RJ45 (25, then 35; 2026-11-27 operator: a bit more)
+    insertion_surface_force_usb_a: 20.0  # N: stop force until the plug has moved insertion_entry_travel past the first resistance (a miss only bends the gripper)
+    insertion_surface_force_rj45: 28.0   # N: same for RJ45; the full stop force above applies once the plug is in an opening
+    insertion_contact_force: 2.0    # N: first resistance, logged
+    insertion_max_force: 50.0       # N: peak above this is reported
+    insertion_surface_depth: 0.002  # m: stop this close to the opening = plug on the box surface, not in the port
+    insertion_seat_tolerance: 0.003 # m: seated if the stop is within this of insertion_depth
+    insertion_min_depth_rj45: 0.010  # m: an RJ45 counts as inserted only this far in (2026-11-26: a 7.9 mm stop was accepted, not latched)
+    insertion_min_depth_usb_a: 0.0   # m: 0 = the general rules (entry travel / seat tolerance)
+    insertion_search_extra: 0.010   # m pressed past insertion_depth looking for the stop force (0.002, then 0.005: the press ended first); still cut to what the collision model allows
+    insertion_depth_record: true     # store the D435 depth reading at every successful insertion (history file below)
+    insertion_depth_correct: false   # start the press shifted along the camera view by (reading - history). Switch on once the log shows the history repeats
+    insertion_depth_history: '~/.ros/cablebot_insertion_depth.jsonl'
+    insertion_depth_min_samples: 3   # successful insertions of the same plug type and side needed before a correction
+    insertion_depth_max_spread: 0.0015     # m: history must repeat within this, else no correction
+    insertion_depth_max_correction: 0.005  # m: larger differences are not applied
+    insertion_search_step: 0.001   # m between sideways tries when the plug lands on the box surface
+    insertion_search_radius: 0.008 # m: farthest sideways try from the target (0 = no search); was 0.004
+    insertion_search_fine_radius: 0.002  # m: inside this the tries are insertion_search_step (1 mm) apart
+    insertion_search_coarse_step: 0.002  # m between tries from there out to insertion_search_radius (56 tries in all)
+    insertion_first_reach: 0.010   # m: first press goes this much past the expected seat (tip height not measured)
+    insertion_entry_travel: 0.006  # m moved after the first resistance = went into the opening (real surface: USB-A 0.8 mm, RJ45 latch 4.2 mm)
+    retreat_height: 0.03          # m, straight up after release
+
+motion_controller:
+  ros__parameters:
+    planning_group: ur_manipulator
+    velocity_scale: 0.05
+    acceleration_scale: 0.05
+    # Free-space moves: nearest collision-free IK goal, then a straight joint-space
+    # Pilz PTP motion (like a UR movej); OMPL RRTConnect if PTP is blocked/unavailable.
+    # Cartesian moves: straight-line IK (like a UR movel).
+    ptp_pipeline: pilz_industrial_motion_planner  # '' = OMPL only
+    ptp_planner_id: PTP
+    ompl_pipeline: ompl
+    planner_id: RRTConnectkConfigDefault
+    planning_time: 5.0
+    planning_attempts: 5
+    cartesian_step: 0.002        # m between Cartesian IK samples
+    cartesian_jump_threshold: 0.0  # MoveIt relative check, 0 = disabled; see next line
+    cartesian_max_joint_rate: 15.0  # rad of any joint per m of TCP travel; normal is about 5, more = near a singularity or flip, path rejected (0 = off)
+    line_singularity_margin: 0.15   # min |sin(elbow)| and |sin(wrist 2)| on the line after a staging move (insertion descent)
+    line_check_extension: 0.05      # m past the follow-up line also checked (the insertion continues below it)
+    # Arm configuration for IK goals (+1/-1 = sign of elbow / of sin(wrist 2); 0 = as home).
+    # Elbow is set explicitly because the home scan pose has an almost straight elbow.
+    preferred_elbow_sign: 1
+    preferred_wrist_sign: -1
+    horizontal_tool_wrist_sign: 0
+    cartesian_min_fraction: 0.999
+    seeded_ik_goal: true         # nearest collision-free IK (several seeds, 2*pi-wrapped); pose-goal fallback
+    ik_timeout: 0.5
+    cartesian_velocity_scale: 0.06  # straight moves: descent to the cable, lift, move above the port, pre-insert, retreat (0.03 until 2026-11-27). Contact and insertion presses have their own slow speeds
+    # Named joint targets for /motion/named (radians, UR joint order).
+    # Home = the team's scan pose (2026-11-24): [2.10, -102.55, 78.16, -65.59, -90.00, 1.89] deg;
+    # pendant (145.83, -360.00, 200.00) mm, r (0.003, -3.135, 0.001) = flange about [0.359, 0.147, 0.640] m, tool down.
+    named_target_names: [home]
+    named_targets.home: [0.0367, -1.7898, 1.3641, -1.1448, -1.5708, 0.0330]
+    payload_geometry_configured: true   # set at the operator's request 2026-11-25; dimensions below are the repo defaults
+    # Held-connector box in the TCP frame (plug body + tip, tip along -x).
+    # Placeholder USB-A plug: measure before enabling on the real robot.
+    payload_dimensions: [0.044, 0.018, 0.009]
+    payload_offset: [-0.001, 0.0, 0.0]   # -0.006 + grasp_tip_shift 0.005: the box ends at the plug tip (23 mm from the TCP)
+    touch_links: [gripper_tcp, gripper_jaws_link, gripper_body_link, gripper_base_link, tool0]  # missing links are ignored
+    insertion_contact_objects: [backplate, pc_case]  # only the plug may touch these, only during insert
+
+gripper_controller:
+  ros__parameters:
+    baud_rate: 115200
+    max_width: 0.05
+    timeout: 3.0
+    command_enabled: true   # High-level OPEN/CLOSE/HOME bench service
+    open_angle_deg: 130.0  # measured jaw open (team, 2026-11-17)
+    use_fsr: true  # Sent to Teensy at serial startup; restart node to change
+    require_force_contact: false  # CLOSE requires MCU heuristic evidence when enabled
+    close_angle_deg: 60.0   # measured jaw close (team, 2026-11-17)
+    close_until_fsr: true         # CLOSE: after close_angle_deg keep closing in steps until the FSR reaches fsr_close_threshold
+    fsr_close_threshold: 700     # raw ADC (2026-11-26: held USB-A 713 after closing, 1062 after the lift; empty 3; RJ45 not measured)
+    close_step_deg: 2.0          # servo degrees per step (each step takes the firmware's 1 s command window)
+    close_limit_angle_deg: 35.0  # furthest servo angle the steps may reach (40: RJ45 ended there at FSR 249-360 and slid; 30 never reached; user: slightly less). NOT MEASURED
+    fsr_stall_time: 1.0          # s without an FSR change (below or above the threshold) = stop closing, back to the angle of the last change (one 1 s step)
+    fsr_change_adc: 10           # raw ADC counts that count as a change (rest noise is about 2)
+    fsr_contact_adc: 30          # below this the jaws have not reached the plug (rest reads 2-5; an RJ45 still reads 3-5 at 60 deg)
+    fsr_contact_time: 3.0        # s to wait for a change before contact (3 steps); fsr_stall_time applies after contact. An RJ45 can be held at 60 deg with the FSR still at 2-5
+    # HOME is fixed at 90 degrees in firmware.
+    telemetry_timeout: 1.0
