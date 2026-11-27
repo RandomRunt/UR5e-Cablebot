@@ -66,6 +66,14 @@ class MotionDescriptionTest(unittest.TestCase):
         self.assertIsNotNone(links['gripper_jaws_link'].find('collision/geometry/box'))
         mesh = links['gripper_base_link'].find('visual/geometry/mesh').attrib['filename']
         self.assertTrue((self.share / mesh.split('package://cablebot_description/')[1]).is_file())
+        # Team CAD: four fixed body parts as meshes; the fingers are moving markers, not model visuals.
+        body = [v.find('geometry/mesh').attrib['filename'] for v in links['gripper_body_link'].findall('visual')]
+        self.assertEqual(len(body), 4)
+        for name in body + ['package://cablebot_description/meshes/gripper/%s.stl' % f
+                            for f in ('left_finger', 'right_finger')]:
+            self.assertTrue((self.share / name.split('package://cablebot_description/')[1]).is_file(), name)
+        self.assertIsNone(links['gripper_jaws_link'].find('visual'))
+        self.assertIsNotNone(links['gripper_body_link'].find('collision/geometry/box'))
         joints = {j.attrib['name']: j for j in model.findall('joint')}
         self.assertEqual(joints['gripper_mount_joint'].find('parent').attrib['link'], 'tool0')
         tcp = [float(v) for v in joints['gripper_tcp_joint'].find('origin').attrib['xyz'].split()]

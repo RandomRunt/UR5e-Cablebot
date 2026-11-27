@@ -9,7 +9,7 @@ import subprocess
 import yaml
 
 D435_USB_ID = '8086:0b07'
-DEFAULT_REAL_VELOCITY = 0.1
+DEFAULT_REAL_VELOCITY = 0.2  # free-space moves; 0.1 until 2026-11-27
 
 
 def find_value(tree, key):
@@ -82,7 +82,7 @@ def real_checks(config_path, lsusb=lsusb_output, exists=os.path.exists, yolo_ok=
 
 
 def velocity(value):
-    """Real-run speed: 0 means the default 0.1; otherwise must be in (0, 1]."""
+    """Real-run speed: 0 means the default (DEFAULT_REAL_VELOCITY); otherwise must be in (0, 1]."""
     value = float(value)
     if value == 0.0:
         return DEFAULT_REAL_VELOCITY

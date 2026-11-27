@@ -259,7 +259,11 @@ def start(context):
              parameters=models + [planning]),
         # Perception topics -> RViz markers (cable/port/grasp/waypoints).
         Node(package='cablebot_bringup', executable='pose_markers', output='screen'),
-    ] + scene_nodes
+    ] + ([
+        # The two gripper fingers as mesh markers that open and close with the gripper (RViz only).
+        Node(package='cablebot_bringup', executable='gripper_visual', output='screen',
+             parameters=[{'gripper_config': gripper_file}]),
+    ] if end_effector == 'gripper' else []) + scene_nodes
 
 
 def generate_launch_description():

@@ -41,7 +41,8 @@ def start(context):
         # Starts/stops the sim or real robot session from the page (cablebot.sh web exports CABLEBOT_ROOT).
         Node(package='cablebot_bringup', executable='launch_manager', name='launch_manager', output='screen',
              parameters=[{'display': value('display'), 'root': os.environ.get('CABLEBOT_ROOT', ''),
-                          'session_rviz': value('rviz_view').lower() == 'true'}]),
+                          'session_rviz': value('rviz_view').lower() == 'true',
+                          'desktop_rviz': value('desktop_rviz').lower() == 'true'}]),
         # Gripper position for the page's workspace map (5 Hz, from TF).
         Node(package='cablebot_bringup', executable='tcp_pose', name='tcp_pose', output='screen'),
         ExecuteProcess(name='dashboard_http', output='screen',
@@ -85,6 +86,10 @@ def generate_launch_description():
         # RViz view (virtual display + noVNC, and dashboard sessions start RViz on it).
         DeclareLaunchArgument('rviz_view', default_value='false', choices=['true', 'false'],
                               description='Virtual display + noVNC so RViz shows in the dashboard'),
+        # Sessions started from the page also open the normal RViz application in its own window
+        # on this desktop (not in the page). false = no RViz, the page's workspace map only.
+        DeclareLaunchArgument('desktop_rviz', default_value='true', choices=['true', 'false'],
+                              description='Page-started sessions open the RViz window on the desktop'),
         DeclareLaunchArgument('display', default_value=':99', description='Virtual X display for RViz'),
         # Matches the RViz window in config/cablebot_dashboard.rviz (1280 x 690 at y 30). RViz is
         # software-rendered here, so a small screen keeps it, x11vnc and the browser light;

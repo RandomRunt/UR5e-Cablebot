@@ -71,7 +71,7 @@ class CliRouting(unittest.TestCase):
         self.assertIn('run_mission.sh" real "$@"', cli)
         script = (ROOT / 'scripts/run_mission.sh').read_text()
         for needed in ('setting_true pickup_orientation_calibrated', 'setting_true payload_geometry_configured',
-                       '/motion/stop', 'speed=0.1'):
+                       '/motion/stop', 'speed=0.2'):
             self.assertIn(needed, script)
         # The gates stay the operator's: the script must not assert them itself.
         self.assertNotIn('pickup_orientation_calibrated:=true', script)

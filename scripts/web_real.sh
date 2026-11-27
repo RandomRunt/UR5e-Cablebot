@@ -15,7 +15,7 @@
 set -u
 root="${CABLEBOT_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 config=''
-speed=0.1
+speed=0.2
 open_browser=true
 web_args=()
 for arg in "$@"; do

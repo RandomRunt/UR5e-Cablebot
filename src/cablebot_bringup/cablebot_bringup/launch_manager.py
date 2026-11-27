@@ -36,6 +36,8 @@ class LaunchManager(Node):
         self.declare_parameter('real_config', '')  # '' = <root>/config/local/bringup.yaml
         self.declare_parameter('stop_timeout', 8.0)
         self.declare_parameter('session_rviz', False)  # true = sessions start RViz (web.launch rviz_view:=true)
+        # true = sessions open the normal RViz window on this desktop (web.launch desktop_rviz).
+        self.declare_parameter('desktop_rviz', True)
         self.root = self.get_parameter('root').value
         if not self.root or not os.path.isfile(os.path.join(self.root, 'scripts', 'cablebot.sh')):
             raise RuntimeError('Repository root unknown: start through scripts/cablebot.sh web '
@@ -92,16 +94,25 @@ class LaunchManager(Node):
                 return response
             env = dict(os.environ)
             display = self.get_parameter('display').value
-            if not self.get_parameter('session_rviz').value:
-                # The page's workspace map replaces RViz: no software-rendered RViz in the session.
-                command.insert(2, 'launch_rviz:=false')
-            # RViz goes to the dashboard's virtual display when it is running.
-            elif os.path.exists('/tmp/.X11-unix/X' + display.lstrip(':').split('.')[0]):
+            virtual = os.path.exists('/tmp/.X11-unix/X' + display.lstrip(':').split('.')[0])
+            if self.get_parameter('session_rviz').value and virtual:
+                # RViz in the browser: on the dashboard's virtual display, software-rendered,
+                # so the lighter RViz config (no image panels, 10 fps).
                 env['DISPLAY'] = display
-                # Software-rendered there: the lighter RViz config (no image panels, 10 fps).
                 light = os.path.join(self.root, 'src', 'cablebot_bringup', 'config', 'cablebot_dashboard.rviz')
                 if os.path.isfile(light):
                     env['CABLEBOT_RVIZ_CONFIG'] = light
+            elif self.get_parameter('desktop_rviz').value and (env.get('DISPLAY') or env.get('WAYLAND_DISPLAY')):
+                # The RViz application in its own window on this desktop, beside the page. The
+                # lighter config (no camera image panels, 10 fps): the page shows the cameras, and
+                # a full RViz beside YOLO and the dashboard overloads this PC (stale detections).
+                command.insert(2, 'launch_rviz:=true')
+                light = os.path.join(self.root, 'src', 'cablebot_bringup', 'config', 'cablebot_dashboard.rviz')
+                if os.path.isfile(light):
+                    env['CABLEBOT_RVIZ_CONFIG'] = light
+            elif not self.get_parameter('session_rviz').value:
+                # No RViz at all: the page's workspace map only.
+                command.insert(2, 'launch_rviz:=false')
             os.makedirs(os.path.join(self.root, 'log'), exist_ok=True)
             log = os.path.join(self.root, 'log', time.strftime(f'{mode}_session_%Y%m%d_%H%M%S.log'))
             with open(log, 'w') as stream:
