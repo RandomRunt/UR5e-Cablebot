@@ -86,6 +86,7 @@ mission_controller:
     port_view_height: 0.32        # m, camera above the box top for the port check
     port_refine: true             # refine_port stage: a second look with the camera straight above the chosen port
     port_refine_height: 0.0       # m, camera above the box top for that look; 0 = port_view_height
+    chosen_port_distance: 0.012   # m: a port chosen on the map must be seen this close to the chosen point (half the 24 mm pitch); never a neighbour
     port_refine_max: 0.012        # m: a refined position further than this from the box view is not used
     port_source: detection        # detection or urdf (fixed frames below)
     gripper_interface: action     # action (measured width) or control (Teensy OPEN/CLOSE)

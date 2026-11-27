@@ -58,6 +58,7 @@ class MissionController(Node):
                         staging_clearance=0.10, use_detected_yaw=True,
                         # D435 scan: frames averaged per observation, and search positions.
                         observation_samples=3, cable_match_distance=0.06,
+                        chosen_port_distance=0.012,     # m: a port chosen on the map must be seen this close to the chosen point (half the 24 mm port pitch)
                         waypoint_height=0.18,       # m, TCP above the cable before the close-up
                         port_view_height=0.32,      # m, camera above the box top for the port check
                         # refine_port: a second look with the camera straight above the chosen
@@ -375,16 +376,17 @@ class MissionController(Node):
         return (stamp > after_ns and 0 <= age <= self.param('max_observation_age')
                 and msg.confidence >= self.param('min_confidence'))
 
-    def observe(self, name, source, position_of, after_ns=0, near=None, accept=None, key=None):
+    def observe(self, name, source, position_of, after_ns=0, near=None, accept=None, key=None, limit=None):
         """Average recent detections of one object. Returns (latest message, x, y).
 
         `near` selects the object closest to a point, `key` (of base x-y) the one it ranks
         first, otherwise the one closest to the robot base. Several frames must agree, so a
         one-frame false detection is ignored (the next-ranked object is then taken).
+        With `near`, objects further than `limit` (default cable_match_distance) are never taken.
         """
         needed = max(1, int(self.param('observation_samples')))
         reference = near if near is not None else (0.0, 0.0)
-        limit = float(self.param('cable_match_distance'))
+        limit = float(self.param('cable_match_distance')) if limit is None else float(limit)
         end = time.monotonic() + self.param('observation_timeout')
         while time.monotonic() < end and not self.cancel.is_set():
             messages = [m for m in list(source) if self.fresh(m, after_ns) and (accept is None or accept(m))]
@@ -841,8 +843,22 @@ class MissionController(Node):
         if selection:
             # Chosen on the map: that port, whatever the vision labels it (the operator's
             # pairing is taken as correct). Only a filled or crowded port stops it.
-            found = self.observe('chosen port', self.ports, position, after_ns,
-                                 near=(selection['port']['x'], selection['port']['y']))
+            # Only a port within chosen_port_distance of the chosen point: with the wider cable
+            # limit a neighbouring port (24 mm pitch) that reached its agreeing frames first was
+            # taken instead (2026-11-27: a port 52 mm from the chosen one).
+            chosen = (selection['port']['x'], selection['port']['y'])
+            reach = float(self.param('chosen_port_distance'))
+            try:
+                found = self.observe('chosen port', self.ports, position, after_ns, near=chosen, limit=reach)
+            except RuntimeError:
+                if self.cancel.is_set():
+                    raise
+                seen = sorted({(round(position(m)[0], 2), round(position(m)[1], 2)) for m in list(self.ports)
+                               if self.fresh(m, after_ns)})
+                raise RuntimeError('The close-up does not show the chosen port at (%.3f, %.3f) (no port within %.0f mm '
+                                   'in enough frames; ports seen near: %s)' % (
+                                       chosen[0], chosen[1], 1000*reach,
+                                       ', '.join('(%.2f, %.2f)' % s for s in seen) or 'none'))
             _, x, y = found
             if self.targets.is_closed((x, y)):
                 raise ChoiceConflict('the chosen port is already closed', 'port')
@@ -917,7 +933,8 @@ class MissionController(Node):
             after = self.get_clock().now().nanoseconds
             # The port nearest the first estimate, whatever it is labelled now.
             msg, x, y = self.observe('port from straight above', self.ports,
-                                     lambda m: (m.pose.position.x, m.pose.position.y), after, near=(x0, y0))
+                                     lambda m: (m.pose.position.x, m.pose.position.y), after, near=(x0, y0),
+                                     limit=self.param('port_refine_max'))
         except RuntimeError as ex:
             if self.cancel.is_set():
                 raise
@@ -975,6 +992,25 @@ class MissionController(Node):
             raise RuntimeError(f'No TCP transform: {ex}')
         tr, r = t.transform.translation, t.transform.rotation
         return (tr.x, tr.y, tr.z), q_normalise((r.x, r.y, r.z, r.w))
+
+    def tcp_fresh(self, max_age=0.3, wait=3.0):
+        """TCP position from a transform no older than max_age (s), waiting up to `wait` for
+        one. Under heavy CPU load this node's TF lags by seconds: on 2026-11-27 a press was
+        planned from the pose of 3 s earlier (100 mm higher) and moved up instead of down."""
+        end = time.monotonic() + wait
+        age = float('inf')
+        while True:
+            try:
+                t = self.tf.lookup_transform(self.param('frame'), self.param('tcp_frame'), rclpy.time.Time())
+                age = (self.get_clock().now() - rclpy.time.Time.from_msg(t.header.stamp)).nanoseconds*1e-9
+                if age <= max_age:
+                    tr = t.transform.translation
+                    return (tr.x, tr.y, tr.z)
+            except Exception:
+                pass
+            if time.monotonic() > end or self.cancel.is_set():
+                raise RuntimeError('TCP position is %.1f s old (computer overloaded?): not pressing on a stale reading' % age)
+            time.sleep(0.05)
 
     def above_box_pose(self, point=None, view_height=None):
         """Waypoint 2: gripper orientation unchanged, D435 centred above the port box (or above
@@ -1311,7 +1347,7 @@ class MissionController(Node):
         self.insert_first, self.insert_stop, self.insert_peak = None, None, 0.0
         # Only as deep as the collision model allows (finger boxes are not measured): a partial
         # Cartesian path is not executed, so shorten the press to its collision-free part.
-        start = self.insert_opening - self.tcp_now()[0][2]
+        start = self.insert_opening - self.tcp_fresh()[2]
         wanted = bottom
         while True:
             try:
@@ -1342,6 +1378,10 @@ class MissionController(Node):
         if bottom < wanted - 1e-4:
             self.get_logger().info('Press limited to %.1f mm below the opening by the collision model'
                                    % (1000*bottom))
+        if bottom <= start + 0.0005:
+            # Never "press" upward: the collision model allows no descent from here.
+            raise RuntimeError('No collision-free descent from %.1f mm (limit %.1f mm below the opening): not pressing'
+                               % (1000*start, 1000*bottom))
         self.insert_bottom = bottom
         self.insert_armed = True
         try:

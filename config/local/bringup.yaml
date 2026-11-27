@@ -85,6 +85,7 @@ mission_controller:
     port_view_height: 0.32        # m, camera above the box top for the port check
     port_refine: true             # refine_port stage: a second look with the camera straight above the chosen port
     port_refine_height: 0.0       # m, camera above the box top for that look; 0 = port_view_height
+    chosen_port_distance: 0.012   # m: a port chosen on the map must be seen this close to the chosen point (half the 24 mm pitch); never a neighbour
     port_refine_max: 0.012        # m: a refined position further than this from the box view is not used
     port_source: detection        # detection or urdf (fixed frames below)
     gripper_interface: control    # action (measured width) or control (Teensy OPEN/CLOSE)
@@ -102,9 +103,9 @@ mission_controller:
     port_frame_rj45: port_rj45
     port_offset: [0.0, 0.0]     # m, base_link x/y added to every port target (general; per plug type below)
     port_offset_outward: 0.0    # m added away from the robot base along the base axis (x or y) the port is further out on (general; per plug type below)
-    port_offset_usb_a: [0.0, 0.0]        # USB-A: no offset (user, 2026-11-26)
+    port_offset_usb_a: [0.0, 0.005]      # USB-A: no offset (user, 2026-11-26)
     port_offset_outward_usb_a: 0.0
-    port_offset_rj45: [0.0, 0.002]      # RJ45, added to the general values (2026-11-26 holes vs detection: (+2, +4) mm twice at box 2, (+4, 0) and (+2, 0) at the 7-port box: x in the outward term, y split)
+    port_offset_rj45: [0.0, -0.002]     # RJ45, added to the general values (2026-11-26 holes vs detection: (+2, +4) mm twice at box 2, (+4, 0) and (+2, 0) at the 7-port box: x in the outward term, y split)
     port_offset_outward_rj45: 0.003
     single_use_box_ports: 4       # a box showing this many ports or more (the 7-port RJ45 row) takes one plug only; 0 = off
     insertion_surface_correct_max: 0.006  # m: lower the modelled box top to where the plug felt the surface (at most this), so the press reaches the seat; 0 = off
