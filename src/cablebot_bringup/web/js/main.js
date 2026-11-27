@@ -23,8 +23,8 @@ sessionControls(ros, session, document.getElementById('session'));
 // Vital area.
 const cameras = document.getElementById('cameras');
 cameras.append(
-  cameraPanel({ id: 'camera-a', title: 'Camera A', topic: '/yolo/debug_image' }).element,
-  cameraPanel({ id: 'camera-b', title: 'Camera B', topic: '/depth/debug_image' }).element);
+  cameraPanel({ id: 'camera-a', title: 'Camera A', topic: '/yolo/debug_image', session }).element,
+  cameraPanel({ id: 'camera-b', title: 'Camera B', topic: '/depth/debug_image', session }).element);
 const mission = document.getElementById('mission');
 mission.append(missionPanel(ros, session).element);
 // Fitted into the part of the screen the camera and mission overlays leave free.

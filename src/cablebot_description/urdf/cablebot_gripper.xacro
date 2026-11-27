@@ -4,6 +4,15 @@
        All numbers come from config/gripper.yaml (CAD-derived or MEASURE placeholders).
        Collision geometry belongs to the robot model, so MoveIt checks it against the
        arm, table, safety boxes and PC on every plan. -->
+  <!-- One part of the gripper CAD (meshes/gripper/<name>.stl, millimetres, shared assembly frame). -->
+  <xacro:macro name="cablebot_gripper_part" params="name cad colour rgba">
+    <visual>
+      <origin xyz="${' '.join(map(str, cad['xyz']))}" rpy="${' '.join(map(str, cad['rpy']))}"/>
+      <geometry><mesh filename="package://cablebot_description/meshes/gripper/${name}.stl" scale="0.001 0.001 0.001"/></geometry>
+      <material name="${colour}"><color rgba="${rgba}"/></material>
+    </visual>
+  </xacro:macro>
+
   <xacro:macro name="cablebot_gripper" params="parent:=tool0 config">
     <xacro:property name="g" value="${xacro.load_yaml(config)}"/>
     <xacro:property name="m" value="${g['mount']}"/>
@@ -41,11 +50,20 @@
         <origin xyz="0 0 0"/>
       </joint>
       <link name="gripper_body_link">
-        <visual>
-          <origin xyz="${' '.join(map(str, bc['xyz']))}"/>
-          <geometry><box size="${' '.join(map(str, bc['size']))}"/></geometry>
-          <material name="gripper_body_white"><color rgba="0.92 0.92 0.90 0.6"/></material>
-        </visual>
+        <!-- Team CAD when placed (cad_visual), else the collision box. -->
+        <xacro:if value="${'cad_visual' in g}">
+          <xacro:cablebot_gripper_part name="back_housing" cad="${g['cad_visual']}" colour="gripper_body_white" rgba="0.92 0.92 0.90 1.0"/>
+          <xacro:cablebot_gripper_part name="front_housing" cad="${g['cad_visual']}" colour="gripper_body_white" rgba="0.92 0.92 0.90 1.0"/>
+          <xacro:cablebot_gripper_part name="servo" cad="${g['cad_visual']}" colour="gripper_servo_black" rgba="0.12 0.12 0.13 1.0"/>
+          <xacro:cablebot_gripper_part name="spur_gear" cad="${g['cad_visual']}" colour="gripper_gear_brass" rgba="0.80 0.65 0.25 1.0"/>
+        </xacro:if>
+        <xacro:unless value="${'cad_visual' in g}">
+          <visual>
+            <origin xyz="${' '.join(map(str, bc['xyz']))}"/>
+            <geometry><box size="${' '.join(map(str, bc['size']))}"/></geometry>
+            <material name="gripper_body_white"><color rgba="0.92 0.92 0.90 0.6"/></material>
+          </visual>
+        </xacro:unless>
         <collision>
           <origin xyz="${' '.join(map(str, bc['xyz']))}"/>
           <geometry><box size="${' '.join(map(str, bc['size']))}"/></geometry>
@@ -59,11 +77,15 @@
       <origin xyz="0 0 0"/>
     </joint>
     <link name="gripper_jaws_link">
-      <visual>
-        <origin xyz="${' '.join(map(str, jc['xyz']))}"/>
-        <geometry><box size="${' '.join(map(str, jc['size']))}"/></geometry>
-        <material name="gripper_jaw_envelope"><color rgba="1.0 0.55 0.0 0.35"/></material>
-      </visual>
+      <!-- With cad_visual the two fingers are drawn by the gripper_visual node as moving mesh
+           markers (open/closed), so the fixed model has no finger visual of its own. -->
+      <xacro:unless value="${'cad_visual' in g}">
+        <visual>
+          <origin xyz="${' '.join(map(str, jc['xyz']))}"/>
+          <geometry><box size="${' '.join(map(str, jc['size']))}"/></geometry>
+          <material name="gripper_jaw_envelope"><color rgba="1.0 0.55 0.0 0.35"/></material>
+        </visual>
+      </xacro:unless>
       <collision>
         <origin xyz="${' '.join(map(str, jc['xyz']))}"/>
         <geometry><box size="${' '.join(map(str, jc['size']))}"/></geometry>

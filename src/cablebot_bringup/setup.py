@@ -18,6 +18,7 @@ setup(
     entry_points={'console_scripts': ['mock_backend = cablebot_bringup.mock_backend:main',
                                         'simulation_scene = cablebot_bringup.simulation_scene:main',
                                         'pose_markers = cablebot_bringup.pose_markers:main',
+                                        'gripper_visual = cablebot_bringup.gripper_visual:main',
                                         'sim_d435 = cablebot_bringup.sim_d435:main',
                                         'launch_manager = cablebot_bringup.launch_manager:main',
                                         'tcp_pose = cablebot_bringup.tcp_pose:main']},

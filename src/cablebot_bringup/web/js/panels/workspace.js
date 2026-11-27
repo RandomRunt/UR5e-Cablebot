@@ -26,6 +26,15 @@ const PORT_COLOURS = { usb_a: '#1a66ff', rj45: '#e0a800' };
 // after it. Drawn faded once it has not been seen for DETECTION_FADE_S.
 const DETECTION_HOLD_S = 4.0;
 const DETECTION_FADE_S = 1.5;
+// Whole-workspace updates only while the camera has the global view: the mission is at its
+// home / scan_workspace stages (or has not started, or is complete). In every other stage the
+// camera is close to the table, so only detections inside its local view (a circle below the
+// camera, from the TCP position and height) are added, updated or expired; everything outside
+// stays on the map as it was last seen from home.
+const GLOBAL_VIEW_STAGES = new Set(['home', 'scan_workspace', 'complete']);
+const CAMERA_FROM_TCP = { x: -0.073, y: 0, z: -0.126 };  // D435 in the gripper_tcp frame (workcell.yaml / gripper.yaml)
+const LOCAL_VIEW_PER_HEIGHT = 0.5;   // local view radius per metre of camera height above the table
+const LOCAL_VIEW_MAX = 0.35;         // m
 const HELD_MARKER_TOPIC = '/cablebot/markers';  // detection markers; path targets keep their own lifetime
 const HIDDEN_SCENE = /wall|ceiling/i;  // safety planes stay in MoveIt but are not drawn
 // visualization_msgs/Marker types.
@@ -80,7 +89,9 @@ export function workspaceView(ros, container, { avoid = [], session = null } = {
   const fit = el('button', { class: 'btn small', type: 'button', title: 'Fit the workspace (or double-click the map)' }, 'Fit');
   const rviz = el('a', { class: 'btn small', href: `${config.novncUrl}/vnc.html?autoconnect=true&resize=scale`,
     target: '_blank', rel: 'noopener', title: 'Only with web.launch rviz_view:=true' }, 'RViz');
-  const legend = el('div', { class: 'map-legend' }, el('span', {}, 'Top-down · grid 0.1 m'), counts, fit, rviz);
+  const viewMode = el('span', { title: 'Detections refresh the whole map only from home / the workspace scan; '
+    + 'during close-ups only the area under the camera is updated' });
+  const legend = el('div', { class: 'map-legend' }, el('span', {}, 'Top-down · grid 0.1 m'), viewMode, counts, fit, rviz);
   const choiceText = el('span', {});
   const confirmChoice = el('button', { class: 'btn small primary', type: 'button' }, 'Confirm');
   const clearChoice = el('button', { class: 'btn small', type: 'button' }, 'Clear');
@@ -107,6 +118,28 @@ export function workspaceView(ros, container, { avoid = [], session = null } = {
   let notice = '';            // last refusal / hint for the choice bar
   let scene = [];             // [{ id, polygon, colour, area }]
   let tcp = null;             // { pose, received }
+  let mission = null;         // last /task_status
+  // Where the camera can update the map now: { global: true } or { global: false, centre, radius }.
+  const cameraView = () => {
+    if (!mission || GLOBAL_VIEW_STAGES.has(mission.next) || (mission.next === 'move_cable' && !mission.busy)) {
+      return { global: true };  // at home: before/after the scan, or between cycles
+    }
+    const now = performance.now() / 1000;
+    // No gripper position, or the tool is not pointing down (insertion): nothing is updated.
+    if (!tcp || now - tcp.received > TCP_STALE_S || rotate(tcp.pose.orientation, { x: 0, y: 0, z: 1 }).z > -0.8) {
+      return { global: false, centre: null, radius: 0 };
+    }
+    const camera = transform(tcp.pose, CAMERA_FROM_TCP);
+    return { global: false, centre: camera, radius: Math.min(LOCAL_VIEW_MAX, LOCAL_VIEW_PER_HEIGHT * Math.max(0, camera.z)) };
+  };
+  const inView = (zone, at) => zone.global
+    || (zone.centre !== null && Math.hypot(at.x - zone.centre.x, at.y - zone.centre.y) <= zone.radius);
+  // Where a marker is: its points' centre for line/list markers, else its pose.
+  const markerAt = (m) => {
+    if (!m.points || !m.points.length) return m.pose.position;
+    const sum = m.points.reduce((a, q) => ({ x: a.x + q.x, y: a.y + q.y, z: a.z + q.z }), { x: 0, y: 0, z: 0 });
+    return transform(m.pose, { x: sum.x / m.points.length, y: sum.y / m.points.length, z: sum.z / m.points.length });
+  };
   let target = null;          // pose
   let otherFrames = 0;
   let view = null;            // { ox, oy, s }: screen = (ox - y*s, oy - x*s)
@@ -154,14 +187,21 @@ export function workspaceView(ros, container, { avoid = [], session = null } = {
         if (m.action === 2) { markers.delete(key); continue; }
         if (!MAP_FRAMES.has(m.header.frame_id)) { otherFrames += 1; continue; }
         const life = lifetimeSeconds(m.lifetime);
+        const detection = life > 0 && topic === HELD_MARKER_TOPIC;
+        const at = markerAt(m);
+        if (detection && !inView(cameraView(), at)) continue;  // outside the camera's local view
         const hold = topic === HELD_MARKER_TOPIC ? Math.max(life, DETECTION_HOLD_S) : life;
-        markers.set(key, { m, seen: now, held: life > 0 && topic === HELD_MARKER_TOPIC, expires: life > 0 ? now + hold : Infinity });
+        markers.set(key, { m, at, seen: now, held: detection, expires: life > 0 ? now + hold : Infinity });
       }
       redraw();
     }, { queueLength: 20 });
   }
   ros.subscribe('/dashboard/tcp_pose', 'geometry_msgs/msg/PoseStamped', (msg) => {
     tcp = { pose: msg.pose, received: performance.now() / 1000 };
+    redraw();
+  });
+  ros.subscribe('/task_status', 'std_msgs/msg/String', (msg) => {
+    try { mission = JSON.parse(msg.data); } catch { return; }
     redraw();
   });
   ros.subscribe('/motion/target_pose', 'geometry_msgs/msg/PoseStamped', (msg) => {
@@ -174,6 +214,7 @@ export function workspaceView(ros, container, { avoid = [], session = null } = {
     if (!MAP_FRAMES.has(msg.header.frame_id)) return;
     const now = performance.now() / 1000;
     const at = msg.grasp_pose.position;
+    if (!inView(cameraView(), at)) return;
     cables.set(placeKey(cables, at, 0.03), { msg, at, seen: now, held: true, expires: now + DETECTION_HOLD_S });
     redraw();
   }, { queueLength: 10 });
@@ -186,6 +227,7 @@ export function workspaceView(ros, container, { avoid = [], session = null } = {
     if (!MAP_FRAMES.has(msg.header.frame_id) || !PORT_OPENINGS[msg.connector_type]) return;
     const now = performance.now() / 1000;
     const at = msg.pose.position;
+    if (!inView(cameraView(), at)) return;
     ports.set(placeKey(ports, at, 0.012), { msg, at, seen: now, held: true, expires: now + DETECTION_HOLD_S });
     redraw();
   }, { queueLength: 10 });
@@ -229,8 +271,16 @@ export function workspaceView(ros, container, { avoid = [], session = null } = {
   setInterval(() => {
     const now = performance.now() / 1000;
     let changed = false;
+    const zone = cameraView();
     for (const map of [markers, ports, cables]) {
       for (const [key, entry] of map) {
+        if (entry.held && !inView(zone, entry.at)) {
+          // Out of the camera's local view: keep it as last seen. Its clock restarts when it
+          // comes back into view, so it then gets the full hold time to be seen again.
+          entry.seen = now; entry.expires = now + DETECTION_HOLD_S;
+          if (entry.faded) { entry.faded = false; changed = true; }
+          continue;
+        }
         if (entry.expires < now) { map.delete(key); changed = true; continue; }
         const faded = entry.held && now - entry.seen > DETECTION_FADE_S;
         if (faded !== !!entry.faded) { entry.faded = faded; changed = true; }
@@ -286,6 +336,16 @@ export function workspaceView(ros, container, { avoid = [], session = null } = {
     drawChoice(ctx);
     if (target) drawTarget(ctx, target);
     if (tcp) drawGripper(ctx, tcp);
+    const zone = cameraView();
+    if (!zone.global && zone.centre !== null && zone.radius > 0) {
+      // The area the camera is updating now.
+      const [cx, cy] = toScreen(zone.centre);
+      ctx.strokeStyle = COLOURS.muted; ctx.lineWidth = 1; ctx.setLineDash([6, 5]);
+      ctx.beginPath(); ctx.arc(cx, cy, zone.radius * view.s, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    viewMode.textContent = zone.global ? 'updating: whole workspace' : zone.radius > 0
+      ? 'updating: inside the dashed circle only' : 'updating: paused (camera not looking down)';
     const live = [...markers.values()].filter((e) => e.m.type === T.TEXT).length;
     counts.textContent = `scene ${scene.length} · labels ${live}${otherFrames ? ` · ${otherFrames} skipped (other frame)` : ''}`;
   }

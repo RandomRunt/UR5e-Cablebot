@@ -11,8 +11,8 @@ export function sessionControls(ros, session, container) {
     + 'Real: config/local/bringup.yaml' }, radio('sim', 'Sim'), radio('real', 'Real'));
   modes.querySelector(`input[value="${localStorage.getItem(MODE_KEY) || 'sim'}"]`).checked = true;
   const mode = () => modes.querySelector('input:checked').value;
-  const speed = el('input', { type: 'number', min: '0.01', max: '1', step: '0.05', value: '0.1', class: 'speed',
-    title: 'Real-robot velocity scale (real-run default 0.1)' });
+  const speed = el('input', { type: 'number', min: '0.01', max: '1', step: '0.05', value: '0.2', class: 'speed',
+    title: 'Real-robot velocity scale for free-space moves (default 0.2, at most 0.3)' });
   const message = el('span', { class: 'header-msg' });
   const output = { show(text, tone) { message.textContent = text; message.title = text; message.dataset.tone = tone; } };
   const showMode = () => {

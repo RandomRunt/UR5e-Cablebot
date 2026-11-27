@@ -46,7 +46,7 @@ if [ "$mode" = real ]; then
     device="$(sed -n 's/^\s*gripper_serial:\s*\([^ #]*\).*/\1/p' "$config" | head -1)"
     [ -e "$device" ] || refuse "gripper Teensy not found at $device"
   fi
-  speed=0.1
+  speed=0.2
   for arg in "${args[@]}"; do [[ "$arg" == velocity_scale:=* ]] && speed="${arg#velocity_scale:=}"; done
   args+=("velocity_scale:=$speed")
   launch_command=("$root/scripts/cablebot.sh" pickup "bringup_config:=$config" execute:=true scene_ready:=true "${args[@]}")
