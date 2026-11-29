@@ -103,7 +103,13 @@ mission_controller:
     port_frame_rj45: port_rj45
     port_offset: [0.0, 0.0]     # m, base_link x/y added to every port target (general; per plug type below)
     port_offset_outward: 0.0    # m added away from the robot base along the base axis (x or y) the port is further out on (general; per plug type below)
-    port_offset_usb_a: [0.0, 0.005]      # USB-A: no offset (user, 2026-11-26)
+    # USB-A left/right when plugging in: change the SECOND number of port_offset_usb_a (metres, base y).
+    #   Left and right are as on the dashboard map, or standing at the robot base looking out over the table.
+    #   Plug lands too far RIGHT -> increase it (+0.001 moves the plug 1 mm LEFT).
+    #   Plug lands too far LEFT  -> decrease it (-0.001 moves the plug 1 mm RIGHT).
+    #   The first number is base x: + moves the plug away from the robot, - towards it.
+    #   Restart the session after editing; judge it on the first USB-A insertion after the restart.
+    port_offset_usb_a: [0.0, 0.005]      # [x, y] m; 5 mm left (user, 2026-11-27)
     port_offset_outward_usb_a: 0.0
     port_offset_rj45: [0.0, -0.002]     # RJ45, added to the general values (2026-11-26 holes vs detection: (+2, +4) mm twice at box 2, (+4, 0) and (+2, 0) at the 7-port box: x in the outward term, y split)
     port_offset_outward_rj45: 0.003

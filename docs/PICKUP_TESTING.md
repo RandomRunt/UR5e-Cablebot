@@ -159,6 +159,8 @@ RJ45) keeps its other port open. `Reset all` opens everything again; 0 switches 
 - A box partly outside the image is not detected, so it is not an obstacle either.
 - Simulation: add `x,y,yaw` per extra box to `sim_scene`, e.g.
   `sim_scene:=0.40,0.25,0,0.52,0.05,0,0.55,0.40,0`.
+- Simulation, more cables: `sim_extra_cables:=x,y,yaw_deg,type` per extra cable, comma separated, e.g.
+  `sim_extra_cables:=0.50,0.165,0,rj45,0.50,0.24,-8,rj45` (three cables with the one in `sim_scene`).
 
 ### Finding the cable (YOLO misses, wire out of view, scan fallback)
 
