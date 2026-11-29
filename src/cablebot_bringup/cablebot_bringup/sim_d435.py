@@ -38,6 +38,9 @@ class SimD435(Node):
         super().__init__('sim_d435')
         self.declare_parameter('scene', '0.25,0.25,0.0,0.475,0.30,90.0')
         self.declare_parameter('cable_type', 'usb_a')
+        # More cables on the table: 'x,y,yaw_deg,type' per cable, comma separated (e.g.
+        # '0.30,0.30,20,rj45,0.28,0.10,-15,usb_a').
+        self.declare_parameter('extra_cables', '')
         self.declare_parameter('labels', True)
         self.declare_parameter('rate', 10.0)
         # Stand-in for the YOLO node: ground truth on /yolo/* in the optical frame, so the
@@ -55,10 +58,20 @@ class SimD435(Node):
         (cx, cy, cyaw, bx, by, byaw), extra_boxes = parse_scene(self.get_parameter('scene').value)
         cyaw = math.radians(cyaw)
         kind = self.get_parameter('cable_type').value
-        self.scene = SyntheticScene([dict(tip=(cx, cy), yaw=cyaw, type=kind)], (bx, by), math.radians(byaw),
+        cables = [dict(tip=(cx, cy), yaw=cyaw, type=kind)]
+        more = [v.strip() for v in str(self.get_parameter('extra_cables').value).split(',') if v.strip()]
+        if len(more) % 4:
+            raise ValueError('sim_extra_cables needs x,y,yaw_deg,type per cable')
+        for i in range(0, len(more), 4):
+            cables.append(dict(tip=(float(more[i]), float(more[i + 1])), yaw=math.radians(float(more[i + 2])),
+                               type=more[i + 3]))
+        self.scene = SyntheticScene(cables, (bx, by), math.radians(byaw),
                                     labels=bool(self.get_parameter('labels').value), extra_boxes=extra_boxes)
-        self.grasp_point = (cx - 0.028*math.cos(cyaw), cy - 0.028*math.sin(cyaw))
-        self.cable_tip = (cx, cy)
+        # Per cable: where it is gripped / where the stand-in YOLO reports the plug (28 mm
+        # behind the tip, the mission's plug_tip_offset), and whether it has been picked up.
+        self.cables = [dict(tip=c['tip'], type=c['type'], taken=False,
+                            grasp=(c['tip'][0] - 0.028*math.cos(c['yaw']), c['tip'][1] - 0.028*math.sin(c['yaw'])))
+                       for c in cables]
         self.tip_from_tcp = 0.028
         self.taken = False
         self.size = (480, 640)
@@ -80,9 +93,6 @@ class SimD435(Node):
         self.fake_yolo = bool(self.get_parameter('fake_yolo').value)
         self.yolo_cable = self.create_publisher(ConnectorDetection, '/yolo/cable_pose', 10)
         self.yolo_port = self.create_publisher(PortDetection, '/yolo/port_pose', 10)
-        # Stand-in YOLO plug position: 28 mm behind the tip (the mission's plug_tip_offset).
-        self.plug_centre = (cx - 0.028*math.cos(cyaw), cy - 0.028*math.sin(cyaw), 0.006)
-        self.kind = kind
         self.timer = self.create_timer(1.0/float(self.get_parameter('rate').value), self.publish)
         if bool(self.get_parameter('fake_wrench').value):
             self.wrench = self.create_publisher(WrenchStamped, '/force_torque_sensor_broadcaster/wrench', 10)
@@ -95,11 +105,13 @@ class SimD435(Node):
             tcp = self.tf.lookup_transform('base_link', 'gripper_tcp', Time()).transform.translation
         except Exception:
             return
-        if not self.taken and tcp.z < 0.06 and math.dist((tcp.x, tcp.y), self.grasp_point) < 0.03:
-            self.taken = True
-            # Plug tip distance from where the gripper actually closed (along the plug).
-            self.tip_from_tcp = math.dist((tcp.x, tcp.y), self.cable_tip)
-            self.scene.take_cable(0)
+        for index, cable in enumerate(self.cables):
+            if not cable['taken'] and tcp.z < 0.06 and math.dist((tcp.x, tcp.y), cable['grasp']) < 0.03:
+                cable['taken'] = True
+                self.taken = True
+                # Plug tip distance from where the gripper actually closed (along the plug).
+                self.tip_from_tcp = math.dist((tcp.x, tcp.y), cable['tip'])
+                self.scene.take_cable(index)
         r, p = t.transform.rotation, t.transform.translation
         image, depth = self.scene.render(self.size, self.intrinsics, rotation_matrix((r.x, r.y, r.z, r.w)),
                                          np.array((p.x, p.y, p.z), np.float32))
@@ -130,10 +142,12 @@ class SimD435(Node):
             inside = local[2] > 0.1 and 0 <= u < self.size[1] and 0 <= v < self.size[0]
             return local if inside else None
 
-        if not self.taken and self.get_parameter('fake_yolo_cables').value:
-            local = optical(self.plug_centre)
+        for index, cable in enumerate(self.cables):
+            if cable['taken'] or not self.get_parameter('fake_yolo_cables').value:
+                continue
+            local = optical((cable['grasp'][0], cable['grasp'][1], 0.006))
             if local is not None:
-                msg = ConnectorDetection(connector_id='cable_1', connector_type=self.kind, confidence=0.9)
+                msg = ConnectorDetection(connector_id='cable_%d' % (index + 1), connector_type=cable['type'], confidence=0.9)
                 msg.header.stamp, msg.header.frame_id = stamp, OPTICAL
                 for pose in (msg.connector_pose, msg.grasp_pose):
                     pose.position.x, pose.position.y, pose.position.z = map(float, local)

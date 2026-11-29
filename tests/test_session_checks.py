@@ -57,7 +57,7 @@ class SessionChecks(unittest.TestCase):
         self.assertEqual(session_command('/repo', 'sim'), ['/repo/scripts/cablebot.sh', 'sim-mission'])
         real = session_command('/repo', 'real', '/repo/config/local/bringup.yaml', 0.0)
         self.assertEqual(real, ['/repo/scripts/cablebot.sh', 'pickup', 'bringup_config:=/repo/config/local/bringup.yaml',
-                                'execute:=true', 'scene_ready:=true', 'velocity_scale:=0.1'])
+                                'execute:=true', 'scene_ready:=true', 'velocity_scale:=0.2'])
         self.assertIn('velocity_scale:=0.25', session_command('/repo', 'real', 'c.yaml', 0.25))
         for bad in (-0.1, 1.5):
             with self.assertRaises(ValueError):

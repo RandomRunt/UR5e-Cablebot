@@ -4,7 +4,11 @@ log/
 __pycache__/
 *.py[cod]
 *.egg-info/
-config/local/
+# Machine-local settings stay out, except this bench's real-robot config (tracked 2026-11-27
+# so the team shares the tuned values) and the kinematics file it names.
+config/local/*
+!config/local/bringup.yaml
+!config/local/ur5e_calibration.yaml
 .roslog/
 
 recordings/

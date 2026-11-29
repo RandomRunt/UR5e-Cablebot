@@ -177,3 +177,10 @@ Hand on the e-stop, pendant speed slider low; real mode defaults to velocity sca
 - Mission parameters from the page (e.g. `port_offset`, `port_flip_<type>`, velocity) via rosapi.
 - Bag recording start/stop from the page (`scripts/record_session.sh`).
 - Showing `/display_planned_path` progress or per-stage timings.
+
+## RViz window with page-started sessions (2026-11-27)
+
+A session started from the page (also `web-real`) now opens the normal RViz application in its
+own window on the desktop; the page itself is unchanged. `scripts/cablebot.sh web desktop_rviz:=false`
+turns it off (workspace map only). `rviz_view:=true` (RViz inside the page) still takes priority.
+RViz costs CPU on this VM; if detections go stale under load, turn it off.

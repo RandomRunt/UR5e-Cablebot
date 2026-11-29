@@ -148,6 +148,21 @@ class ScenePerception(unittest.TestCase):
         blob = rng.normal(0.0, 0.01, (500, 2))
         self.assertIsNone(local_plug_direction(blob, np.zeros(2)))
 
+    def test_cable_brighter_than_the_fixed_threshold_found_from_the_table_colour(self):
+        # Colours measured on the real bench, 2026-11-27: the black wire read HSV V about 70-85
+        # (above dark_value 65) and bluish; a shadow on the wood dims all channels to about 0.65.
+        import cv2
+        position = np.array([0.40, 0.25, 0.50], np.float32)
+        image = np.full(SHAPE + (3,), (101, 117, 123), np.uint8)
+        cv2.line(image, (150, 150), (450, 150), (76, 66, 47), 6)            # cable
+        cv2.line(image, (150, 320), (450, 320), (66, 76, 80), 6)            # shadow, same shape
+        depth = np.full(SHAPE, 0.50, np.float32)
+        found = detect_scene(image, depth, K, DOWN, position, Settings(default_connector_type='usb_a'))['cables']
+        self.assertEqual(len(found), 1)
+        self.assertLess(abs(found[0]['tip'][1] - (0.25 + 90/615*0.5)), 0.01)  # the cable row, not the shadow's
+        fixed_only = Settings(default_connector_type='usb_a', dark_table_ratio=0.0)
+        self.assertEqual(detect_scene(image, depth, K, DOWN, position, fixed_only)['cables'], [])
+
     def test_two_port_boxes_nearest_first(self):
         # Two separate boxes in one view: both found, the one nearest the robot base first,
         # ports reported for each, and a cable beside them still detected.

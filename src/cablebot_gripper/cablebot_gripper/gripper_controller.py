@@ -48,6 +48,8 @@ class GripperController(Node):
         if self.mode == 'serial' and not self.use_fsr and self.get_parameter('require_force_contact').value:
             raise ValueError('require_force_contact needs use_fsr=true')
         self.sensor_mode_matches = False
+        self.mode_lost = False        # telemetry says the MCU has no sensor mode selected
+        self.last_mode_attempt = 0.0
         self.lock = threading.Lock()
         self.fd = None
         self.transport = None
@@ -140,6 +142,7 @@ class GripperController(Node):
                 msg.contact_checked = msg.force_contact_detected = False
                 msg.detail = 'MCU sensor mode differs from configured use_fsr'
             self.sensor_mode_matches = msg.sensor_mode_selected and msg.fsr_enabled == self.use_fsr
+            self.mode_lost = not msg.sensor_mode_selected
             self.last_telemetry = time.monotonic()
             if msg.valid and msg.fsr_enabled and not msg.fault:
                 self.fsr_latest = (self.last_telemetry, raw)
@@ -148,6 +151,26 @@ class GripperController(Node):
             return
 
     def telemetry_watchdog(self):
+        # The serial reader has stopped (Teensy unplugged, reset or in its bootloader): this
+        # process cannot recover the port, so end it; the launch file starts it again and the
+        # new one opens the device when it is back.
+        if self.transport and self.transport.error:
+            self.get_logger().error(f'Teensy serial link lost ({self.transport.error}); restarting the gripper node')
+            os._exit(1)
+        # The Teensy forgets its sensor mode when it restarts or sees the USB host drop out
+        # ("Awaiting SET_SENSOR_MODE"), which blocks the FSR readings and every command until
+        # this node is restarted. Selecting the mode never arms or moves the servo, so send it again.
+        if (self.transport and self.mode_lost and time.monotonic() - self.last_mode_attempt > 2.0
+                and self.lock.acquire(blocking=False)):
+            self.last_mode_attempt = time.monotonic()
+            try:
+                self.transport.select_sensor_mode(self.use_fsr, self.get_parameter('timeout').value)
+                self.get_logger().warn('MCU had no sensor mode selected; selected it again')
+            except Exception as ex:
+                self.get_logger().warn(f'MCU has no sensor mode and selecting it failed: {ex}',
+                                       throttle_duration_sec=10.0)
+            finally:
+                self.lock.release()
         if self.transport and time.monotonic() - self.last_telemetry > self.get_parameter('telemetry_timeout').value:
             self.sensor_mode_matches = False
             msg = GripperTelemetry(valid=False, fault=True, detail='FSR telemetry stale or unavailable')
@@ -325,7 +348,13 @@ class GripperController(Node):
 
 def main(args=None):
     rclpy.init(args=args)
-    node = GripperController()
+    try:
+        node = GripperController()
+    except OSError as ex:
+        # Teensy not on USB (unplugged, or in its bootloader after a reset / during flashing).
+        print(f'[gripper_controller] Cannot open the Teensy serial device: {ex}', flush=True)
+        rclpy.shutdown()
+        raise SystemExit(1)
     executor = MultiThreadedExecutor(num_threads=2)
     executor.add_node(node)
     try:

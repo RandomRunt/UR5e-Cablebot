@@ -17,7 +17,13 @@ def generate_launch_description():
 
 def start(context):
     config = LaunchConfiguration('pickup_config').perform(context)
+    # Serial mode: start the node again when it ends, so a Teensy that was unplugged, reset or in
+    # its bootloader when the session started (or that drops out later) is picked up once it is
+    # back, without restarting the whole session. Each new start selects the sensor mode again;
+    # it never arms or moves the servo by itself.
+    serial = LaunchConfiguration('gripper_mode').perform(context) == 'serial'
     return [Node(package='cablebot_gripper', executable='gripper_controller', output='screen',
+                 respawn=serial, respawn_delay=3.0,
                  parameters=([config] if config else []) + [{
                      'mode': LaunchConfiguration('gripper_mode'),
                      'serial_device': LaunchConfiguration('gripper_serial'),

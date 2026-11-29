@@ -58,7 +58,7 @@ class CablePoseEstimator(Node):
                         camera_info_topic='/camera/camera/color/camera_info',
                         frame='base_link', max_rate=10.0, tf_timeout=0.5, table_z=0.0,
                         min_depth=0.15, max_depth=1.5, box_length=0.20, box_width=0.08, box_top=0.12,
-                        black_max_value=65, plug_tip_offset=0.028, default_connector_type='',
+                        black_max_value=65, black_table_ratio=0.5, plug_tip_offset=0.028, default_connector_type='',
                         detector='geometric', yolo_cable_topic='/yolo/cable_pose', yolo_port_topic='/yolo/port_pose',
                         yolo_max_age=1.0, yolo_match_distance=0.03, depth_box=True,
                         # YOLO mode: when YOLO reports no cable for yolo_max_age, publish the
@@ -71,7 +71,7 @@ class CablePoseEstimator(Node):
         self.frame = get('frame')
         self.settings = Settings(table_z=float(get('table_z')), min_depth=float(get('min_depth')),
                                  max_depth=float(get('max_depth')), box_size=(float(get('box_length')), float(get('box_width'))),
-                                 box_top=float(get('box_top')), dark_value=int(get('black_max_value')),
+                                 box_top=float(get('box_top')), dark_value=int(get('black_max_value')), dark_table_ratio=float(get('black_table_ratio')),
                                  plug_tip_offset=float(get('plug_tip_offset')),
                                  default_connector_type=get('default_connector_type'))
         self.yolo = get('detector') == 'yolo'

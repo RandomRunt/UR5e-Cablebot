@@ -1,9 +1,13 @@
 // One camera stream from web_video_server; the topic is picked in the panel header. The
-// stream is only open while the panel is visible.
+// stream is only open while the panel is visible. A stream that cannot start (page opened before
+// the session, topic not there yet) is tried again every few seconds, and every stream is
+// reopened when a session starts, so the picker never has to be touched to get a picture.
 import { CAMERA_TOPICS, config } from '../config.js';
 import { Panel, el } from '../panel.js';
 
-export function cameraPanel({ id, title, topic }) {
+const RETRY_MS = 3000;
+
+export function cameraPanel({ id, title, topic, session = null }) {
   const panel = new Panel({ id, title });
   const stored = localStorage.getItem(`cablebot.dashboard.camera.${id}`);
   let current = stored || topic;
@@ -18,16 +22,35 @@ export function cameraPanel({ id, title, topic }) {
   // 480x360 at quality 50: the panels are small, and full-size streams cost encode and decode CPU.
   const source = () => `${config.videoUrl}/stream?topic=${current}&type=mjpeg&width=480&height=360&quality=50&qos_profile=sensor_data`;
   let visible = false;
+  let retry = null;
   const refresh = () => {
-    // Removing src closes the MJPEG connection, so hidden panels use no bandwidth.
-    if (visible) image.src = source(); else image.removeAttribute('src');
+    clearTimeout(retry);
+    // Removing src closes the MJPEG connection, so hidden panels use no bandwidth (and setting
+    // the same address again afterwards opens a new connection).
+    image.removeAttribute('src');
+    if (visible) image.src = source();
     message.textContent = '';
   };
   image.addEventListener('error', () => {
     image.classList.add('no-stream');
-    if (visible) message.textContent = `No stream for ${current}`;
+    if (!visible) return;
+    message.textContent = `No stream for ${current} yet; trying again`;
+    clearTimeout(retry);
+    retry = setTimeout(refresh, RETRY_MS);
   });
-  image.addEventListener('load', () => image.classList.remove('no-stream'));
+  image.addEventListener('load', () => { image.classList.remove('no-stream'); message.textContent = ''; });
+  if (session) {
+    // A session started or stopped: the old stream is dead even if its connection stays open.
+    let last = '';
+    session.onChange(() => {
+      const status = session.status || {};
+      const now = `${!!status.running}|${status.pid || ''}|${status.started || ''}`;
+      if (now === last) return;
+      last = now;
+      clearTimeout(retry);
+      retry = setTimeout(refresh, 1000);
+    });
+  }
   select.addEventListener('change', () => {
     current = select.value;
     localStorage.setItem(`cablebot.dashboard.camera.${id}`, current);

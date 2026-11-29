@@ -15,6 +15,13 @@ UR5e. It does not replace UR driver calibration.
   housing and jaw-envelope collision boxes, `gripper_tcp`. Jaw envelope and TCP
   are **placeholders until measured**. `EndEffectorMountInsert.step` is not
   modelled: its assembly position in the CAD export is ambiguous.
+  The gripper body is drawn from the team's CAD (`gripper/STL`, copied to
+  `meshes/gripper/`: back/front housing, servo, spur gear); its placement
+  (`cad_visual` in `gripper.yaml`) is fitted to the collision boxes, not measured.
+  The two fingers (`left_finger.stl`, `right_finger.stl`) are not in the model:
+  the `gripper_visual` node in `cablebot_bringup` publishes them as mesh markers
+  on `/cablebot/gripper`, slid open or closed by the last gripper command.
+  Visual only; collision is still the boxes.
 - `urdf/cablebot_workcell.xacro` + `config/workcell.yaml`: `pc_case_link`,
   `pc_backplate`, `port_usb_a`, `port_rj45` (+z = insertion direction),
   `cable_pick` with a USB-A cable visual, and calibrated camera mounts only. The

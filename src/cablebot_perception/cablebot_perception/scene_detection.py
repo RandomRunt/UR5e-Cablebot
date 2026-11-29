@@ -29,6 +29,12 @@ class Settings:
     box_top_tolerance: float = 0.04
     # Cables.
     dark_value: int = 65            # HSV V at or below this counts as cable
+    # Also cable: darker than this fraction of the TABLE's own colour in at least one colour
+    # channel (table colour = median of the pixels at table height in this image). Follows the
+    # lighting and white balance, and a shadow on the table (all channels dimmed alike, about
+    # 0.65 measured) stays out while a black cable (0.2-0.4 measured) is in. 0 = off.
+    dark_table_ratio: float = 0.5
+    table_band: float = 0.015       # m, |height| of the pixels used for the table colour
     cable_min_length: float = 0.06
     cable_max_length: float = 1.5
     cable_min_aspect: float = 4.0
@@ -185,9 +191,14 @@ def find_cables(image, value, points, rays, rotation, translation, box, settings
     # A label colour covering much of the image is the table itself, not a label.
     label_masks = {name: mask for name, mask in label_masks.items() if mask.mean() < 0.05}
     foreground = value <= settings.dark_value
+    height = points[..., 2] - settings.table_z
+    if settings.dark_table_ratio > 0:
+        table = np.abs(np.nan_to_num(height, nan=1.0)) < settings.table_band
+        if table.sum() >= 2000:
+            colour = np.maximum(np.median(image[table], axis=0), 1.0)
+            foreground |= (image.astype(np.float32)/colour).min(axis=2) <= settings.dark_table_ratio
     for mask in label_masks.values():
         foreground |= mask
-    height = points[..., 2] - settings.table_z
     foreground &= ~(np.nan_to_num(height, nan=0.0) > settings.cable_max_height)
     foreground = cv2.morphologyEx(foreground.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)) > 0
     # Project every foreground pixel onto the plane just above the table.
