@@ -92,7 +92,7 @@ The system also runs nodes from existing packages that we did not write. These a
 
 The intended functionality flowchart is described by the closed-loop state machine in Figure 4, which details the main tasks throughout the process, as well as the individual states of each task. This is depicted as a Harel state machine diagram, where the state machine is driven by sensor readings, real-time feedback, and any commands given in manual operation.
 
-![Mission state machine](README%20Images/mission_statechart.drawio%281%29.png)
+![Mission state machine](README%20Images/mission_statechart.drawio%281%29.svg)
 *Figure 4. Closed-loop mission state machine.*
 
 The mission's 17 stages are grouped into four tasks in Figure 4, with some related stages combined into one state. Each arrow shows the sensor or motion planner result that ends a state. **Insert one cable** runs one cycle, and **Insert all cables** repeats until no cable or free port is left. **Reset all** reopens every port, for when the workspace has been reset by hand. The table below shows how the mission handles failures.
@@ -214,7 +214,7 @@ The provided Teensy 4.1 drives a SunFounder SF3218MG 20 kg servo and reads an FS
 
 The Teensy connects to the `gripper_controller` node over USB serial. The node sends OPEN, CLOSE, HOME, REARM and STOP commands as JSON, and the Teensy streams the FSR reading back every 100 ms (Figure 16).
 
-![Firmware state chart](README%20Images/firmware_statechart.drawio%281%29.png)
+![Firmware state chart](README%20Images/firmware_statechart.drawio%281%29.svg)
 *Figure 16. Gripper firmware states and the FSR closing loop in the ROS node.*
 
 The Teensy's 12-bit ADC reads the FSR in 4096 steps of about 0.81 mV. An empty jaw reads about 3 steps, and a firmly gripped cable read above 710, with USB-A reading higher than RJ45. The grip threshold was therefore set at 700 steps (564 mV), which corresponds to an approximate grip force of 1 N.
