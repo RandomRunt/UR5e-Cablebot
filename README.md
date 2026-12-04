@@ -52,7 +52,7 @@ The system is split into seven ROS 2 Humble packages. Figure 2 shows each packag
 
 Figure 2 was drawn by hand from the source code, so Figure 3 is included as a check on it. It is the graph that `rqt_graph` generated from the running system (here a simulation session, so the camera node is `sim_d435`), and it shows the same nodes exchanging the same topics. `rqt_graph` only shows topics and the feedback and status topics of actions, not services, so the `/motion/*`, `/mission/*` and `/gripper/*` service calls in Figure 2 do not appear in it. It also includes the UR driver's controllers and MoveIt's internal topics, which Figure 2 leaves out for readability.
 
-![rqt_graph of the running system](README%20Images/RQT-Diagram.jpg)
+![rqt_graph of the running system](README%20Images/rqt_clean.svg)
 *Figure 3. `rqt_graph` of the running system, showing the live nodes and topics.*
 
 ### 2.1 Node descriptions
