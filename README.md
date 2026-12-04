@@ -590,7 +590,7 @@ The table below lists the main challenges, how each was addressed, and what the 
 
 The view of a port from above the box and the view from directly above the port agreed to within 1.2 mm, while the opening found by the search was a median of 2.8 mm from the target. The detections are therefore repeatable, and most of the port error comes from the robot and camera calibration (Section 4.4, steps 3 and 5) instead of from YOLO. This is why the search was needed on 19 of 22 accepted insertions, and why calibration is the first item for Version 2.0.
 
-### 7.2 Future work (Version 2.0)
+### 7.2 Future work
 
 The improvements below are what we would change for a second version, each matched to the result or limitation that it would address.
 
