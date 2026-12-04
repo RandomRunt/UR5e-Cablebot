@@ -39,7 +39,7 @@ The intended customer is a data-centre technician or integrator who needs loose 
 
 **High Resolution Youtube Link**: https://youtu.be/498u67IUSSM
 
-<video src="README%20Images/Cablebot-Video-Compressed.mp4" poster="README%20Images/CablebotVideoThumbnail.png" controls width="100%"></video>
+[![Cablebot demonstration video (click to play)](README%20Images/CablebotVideoThumbnail.png)](https://youtu.be/498u67IUSSM)
 
 *Figure 1. Cablebot inserting a USB-A and an RJ45 cable into their respective ports.*
 
@@ -569,7 +569,7 @@ The demonstration video from Section 1 (Figure 1) is repeated below as evidence 
 
 **High Resolution Youtube Link**: https://youtu.be/498u67IUSSM
 
-<video src="README%20Images/Cablebot-Video-Compressed.mp4" poster="README%20Images/CablebotVideoThumbnail.png" controls width="100%"></video>
+[![Cablebot demonstration video (click to play)](README%20Images/CablebotVideoThumbnail.png)](https://youtu.be/498u67IUSSM)
 
 Insertion success is inferred from force and displacement feedback. Electrical connectivity is not independently verified during autonomous operation.
 
