@@ -661,3 +661,4 @@ Each member led one area of the project, listed below. Everyone shared the integ
 - MTRN4231 supplied UR5e setup scripts, used as the reference for the real-robot connection.
 - AI coding assistants (Claude Code) were used for parts of the implementation and documentation.
 - Thanks to the MTRN4231 teaching staff and lab demonstrators for their guidance and lab access.
+- Thanks to the recycling sorting robot group for giving us some of their grip tape.
