@@ -618,10 +618,10 @@ Each member led one area of the project, listed below. Everyone shared the integ
 
 | Member | Primary responsibility | Main contributions |
 | --- | --- | --- |
-| James Lu | System architecture, state machine logic, manufacturing and electronics | • Package layout and the interfaces between the nodes (Figure 2)<br>• Mission state machine and its retry and recovery behaviour (Section 2.3)<br>• Closed-loop table contact, grip and insertion logic (Section 3.5)<br>• Printing and assembling the gripper, and wiring the Teensy, servo and FSR (Section 3.2)<br>• Gripper firmware and its serial link to ROS |
+| James Lu | System architecture, state machine logic, manufacturing and electronics | • Package layout and the interfaces between the nodes (Figure 2)<br>• Mission state machine and its retry and recovery behaviour (Section 2.3)<br>• Closed-loop table contact, grip and insertion logic (Section 3.5)<br>• Printing and assembling the gripper, and wiring the Teensy, servo and FSR (Section 3.2)<br>• Gripper firmware and its serial link to ROS<br>• Made a patented spring-loaded M3 Bolt cable presser|
 | Safwan Hossain | Computer vision data handling and training | • Collecting and labelling the 125 D435 frames used for training<br>• Fine-tuning and validating the YOLO26n model (Section 3.1)<br>• The YOLO detector node for cable heads and ports |
 | Ashwin Ragupathy | Motion planning and visualisation | • MoveIt 2 motion node, including the free-space planner order and the straight-line path checks (Section 3.4)<br>• Robot, gripper and workcell model with its collision scene<br>• RViz setup showing the live robot, planned paths and detections (Section 3.3) |
-| Jared Garwood | End effector CAD and dashboard functionality | • Onshape model of the rack-and-pinion gripper, scoop and camera mounting, with the engineering drawing and exploded view (Section 3.2)<br>• Browser dashboard, including the workspace map, cable and port selection, and the mission controls (Section 3.3) |
+| Jared Garwood | End effector CAD and dashboard functionality | • Onshape model of the rack-and-pinion gripper, and proprietary scoop technology, with the engineering drawing and exploded view (Section 3.2)<br>• Browser dashboard, including the workspace map, cable and port selection, and the mission controls (Section 3.3) |
 
 ## 9. Repository Structure
 
