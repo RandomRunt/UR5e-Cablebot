@@ -660,5 +660,5 @@ Each member led one area of the project, listed below. Everyone shared the integ
 - Table mesh and reference safety-box dimensions from [jacobRaw/MTRN4231_burger_bot](https://github.com/jacobRaw/MTRN4231_burger_bot) (table CAD by Riley Hackett, visualisation by Reynold Chu); see [`THIRD_PARTY.md`](src/cablebot_description/THIRD_PARTY.md).
 - MTRN4231 supplied UR5e setup scripts, used as the reference for the real-robot connection.
 - AI coding assistants (Claude Code) were used for parts of the implementation and documentation.
-- Thanks to the MTRN4231 teaching staff and lab demonstrators for their guidance and lab access.
-- Thanks to the recycling sorting robot group for giving us some of their grip tape.
+- A huge thanks to the MTRN4231 teaching staff and lab demonstrators for their guidance and lab access.
+- We also want to give a special thanks to the recycling sorting robot group for giving us some of their grip tape!
